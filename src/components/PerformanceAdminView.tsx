@@ -612,6 +612,41 @@ export default function PerformanceAdminView({
     }
   };
 
+  // Guarda SOLO la configuración del rol activo (penalidades y meta), sin tocar
+  // los otros roles. Preserva las variables del rol. Sirve para fijar, p. ej.,
+  // una penalidad de banderas negras distinta para el Jefe de Cocina.
+  const handleSaveCurrentRole = async () => {
+    setSaving(true);
+    try {
+      const cfg = configs[activeRole];
+      const payload = {
+        branch_id: localBranchId,
+        month: selectedMonth,
+        role: activeRole,
+        variables: cfg.variables,
+        sales_goal: cfg.salesGoal,
+        red_flag_penalty: cfg.redFlagPenalty,
+        black_flag_penalty: cfg.blackFlagPenalty || 0,
+      };
+      try {
+        const storageKeyConfig = `craft_performance_config_${localBranchId}_${selectedMonth}`;
+        localStorage.setItem(storageKeyConfig, JSON.stringify(configs));
+      } catch (e) { /* ignore */ }
+      const { error } = await supabase.from('performance_role_configs').upsert([payload], { onConflict: 'branch_id,month,role' });
+      if (error) {
+        console.error('Error al guardar penalidades del rol:', error);
+        alert('ATENCIÓN: No se pudieron guardar las penalidades.\n\nDetalle: ' + (error.message || 'error') + '\n\nReintentá.');
+        return;
+      }
+      alert(`Penalidades guardadas para ${activeRole === 'encargado' ? 'Encargado' : activeRole === 'jefe_cocina' ? 'Jefe de Cocina' : 'Segundo de Cocina'}.`);
+      fetchData();
+    } catch (err: any) {
+      alert('ATENCIÓN: Ocurrió un error. ' + (err?.message || ''));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleCopyToNextMonth = async () => {
     if (localBranchId === 'all') return;
 
@@ -2107,6 +2142,12 @@ export default function PerformanceAdminView({
                   Comentarios negativos de clientes. El valor es propio de este rol y de este mes: podés poner uno distinto para el encargado y para el jefe, y cambiarlo mes a mes.
                 </p>
               </div>
+              {activeTab !== 'config' && (
+                <button onClick={handleSaveCurrentRole} disabled={saving}
+                  className="w-full flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white py-2.5 rounded-lg font-black uppercase text-[10px] tracking-widest transition-all mt-1">
+                  {saving ? <RefreshCcw size={15} className="animate-spin" /> : <Save size={15} />} Guardar penalidades
+                </button>
+              )}
             </div>
           </div>
 
