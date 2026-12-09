@@ -889,13 +889,29 @@ export default function EncargadoDashboardView({
   // LIVE VALUES READY FOR VARIABLES IN BONUS
   const liveNetSales = isSimulationMode && manualSalesOverride ? parseFloat(manualSalesOverride) : salesNet;
 
-  // Proyección de ventas netas a fin de mes: venta cargada / días con ventas × días del mes
+  // ¿El mes está COMPLETO? Si ya se cargó la venta del último día del mes (o el mes
+  // seleccionado ya terminó), no hay que proyectar: se usa la venta REAL. Así una
+  // sucursal que estuvo cerrada unos días no "infla" su premio por proyección.
+  const mesCompleto = useMemo(() => {
+    const [y, m] = selectedMonth.split('-').map(Number);
+    if (!y || !m) return false;
+    const lastDay = new Date(y, m, 0).getDate();
+    const monthEnd = `${selectedMonth}-${String(lastDay).padStart(2, '0')}`;
+    if (salesLastDate && String(salesLastDate).slice(0, 10) >= monthEnd) return true; // último día cargado
+    const now = new Date();
+    const curKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    return selectedMonth < curKey; // mes ya terminado
+  }, [selectedMonth, salesLastDate]);
+
+  // Proyección de ventas netas a fin de mes: venta cargada / días con ventas × días del mes.
+  // Si el mes está completo, la "proyección" ES la venta real (no se infla).
   const projectedNetSales = useMemo(() => {
     if (salesDaysCount <= 0) return 0;
+    if (mesCompleto) return liveNetSales;
     const [y, m] = selectedMonth.split('-').map(Number);
     const diasDelMes = new Date(y, m, 0).getDate(); // último día del mes
     return (liveNetSales / salesDaysCount) * diasDelMes;
-  }, [liveNetSales, salesDaysCount, selectedMonth]);
+  }, [liveNetSales, salesDaysCount, selectedMonth, mesCompleto]);
   const liveCmvValue = isSimulationMode && manualCmvOverride ? parseFloat(manualCmvOverride) : cmvPercentage;
   const liveGoogleScore = isSimulationMode && manualGoogleOverride ? parseFloat(manualGoogleOverride) : googleRating;
   const livePyRestoScore = isSimulationMode && manualPyRestoOverride ? parseFloat(manualPyRestoOverride) : pedidosYaRestoRating;
@@ -1978,7 +1994,7 @@ export default function EncargadoDashboardView({
             <span>BRUTAS (TICKETS):</span>
             <span className="text-text-main">${salesGross.toLocaleString()}</span>
           </div>
-          {!isSimulationMode && projectedNetSales > 0 && salesDaysCount > 0 && (
+          {!isSimulationMode && projectedNetSales > 0 && salesDaysCount > 0 && !mesCompleto && (
             <div className="flex justify-between items-center mt-1.5 text-[9px] font-bold font-mono">
               <span className="text-emerald-600 uppercase">Proyección neta:</span>
               <span className="text-emerald-600">${Math.round(projectedNetSales).toLocaleString()}</span>
@@ -1986,14 +2002,16 @@ export default function EncargadoDashboardView({
           )}
           {!isSimulationMode && salesDaysCount > 0 && (
             <p className="text-[7px] font-bold uppercase text-text-dim opacity-70 mt-1 leading-tight">
-              {salesDaysCount} día{salesDaysCount !== 1 ? 's' : ''} cargado{salesDaysCount !== 1 ? 's' : ''} · proyectado a fin de mes
+              {mesCompleto
+                ? `Mes completo · premio sobre la venta REAL (${salesDaysCount} día${salesDaysCount !== 1 ? 's' : ''} con venta)`
+                : `${salesDaysCount} día${salesDaysCount !== 1 ? 's' : ''} cargado${salesDaysCount !== 1 ? 's' : ''} · proyectado a fin de mes`}
             </p>
           )}
 
-          {/* Objetivos de ventas: el encargado ve si la PROYECCIÓN alcanza cada escalón */}
+          {/* Objetivos de ventas: durante el mes se evalúa la PROYECCIÓN; con el mes completo, la venta REAL. */}
           {!isSimulationMode && salesTargets.length > 0 && (
             <div className="mt-3 pt-2.5 border-t border-border-dim/40">
-              <p className="text-[7px] font-black uppercase tracking-widest text-text-dim mb-1.5">Objetivos de venta (vs proyección)</p>
+              <p className="text-[7px] font-black uppercase tracking-widest text-text-dim mb-1.5">Objetivos de venta ({mesCompleto ? 'venta real' : 'vs proyección'})</p>
               <div className="space-y-1">
                 {salesTargets.map((t: any, i: number) => {
                   const fmt = (n: number) => n >= 1000000 ? `$${(n / 1000000).toFixed(1)}M` : `$${(n / 1000).toFixed(0)}k`;
