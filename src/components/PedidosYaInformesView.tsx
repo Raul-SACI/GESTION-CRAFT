@@ -42,6 +42,12 @@ const toNum = (v: any): number => {
 const deriveMarca = (sucursal: string): 'Craft' | 'Craft Café' =>
   /caf[eé]/i.test(sucursal || '') ? 'Craft Café' : 'Craft';
 
+// Nombre de local NORMALIZADO para agrupar "por local": así "CRAFT Plaza San Martin"
+// y "Craft Plaza San Martin" (que solo difieren en mayúsculas/espacios) se toman como
+// el MISMO local y no se parten en dos filas entre una semana y otra.
+const canonLocal = (sucursal: string): string =>
+  String(sucursal || '').trim().replace(/\s+/g, ' ').toLowerCase().replace(/(^|\s)\p{L}/gu, c => c.toUpperCase());
+
 const parseFechaISO = (v: any): string | null => {
   const s = norm(v);
   if (!s) return null;
@@ -237,7 +243,7 @@ export default function PedidosYaInformesView({ isReadOnly = false }: Props) {
   // ── agregación comercial (por período) ───────────────────────────────────────
   const grupos = useMemo(() => {
     if (verPor === 'marca') return ['Craft', 'Craft Café'];
-    return Array.from(new Set(periodo.map(r => r.sucursal))).sort();
+    return Array.from(new Set(periodo.map(r => canonLocal(r.sucursal)))).sort();
   }, [periodo, verPor]);
 
   // data[grupo] = { weeks:[Agg×4], mes:Agg, mesExplicit:Agg|null }
@@ -245,7 +251,7 @@ export default function PedidosYaInformesView({ isReadOnly = false }: Props) {
     const data: Record<string, { weeks: Agg[]; mesExplicit: Agg | null }> = {};
     const ensure = (g: string) => { if (!data[g]) data[g] = { weeks: [{ pedidos: 0, venta: 0 }, { pedidos: 0, venta: 0 }, { pedidos: 0, venta: 0 }, { pedidos: 0, venta: 0 }], mesExplicit: null }; return data[g]; };
     periodo.forEach(r => {
-      const g = verPor === 'marca' ? deriveMarca(r.sucursal) : r.sucursal;
+      const g = verPor === 'marca' ? deriveMarca(r.sucursal) : canonLocal(r.sucursal);
       const cell = ensure(g);
       if (r.semana >= 1 && r.semana <= 4) { cell.weeks[r.semana - 1].pedidos += r.pedidos; cell.weeks[r.semana - 1].venta += r.venta; }
       else { (cell.mesExplicit ||= { pedidos: 0, venta: 0 }); cell.mesExplicit.pedidos += r.pedidos; cell.mesExplicit.venta += r.venta; }
@@ -490,7 +496,7 @@ function DiaSemanaTab({ comDia, verPor, setVerPor, metrica, setMetrica, chartCol
   if (comDia.length === 0) return <Empty onGoImport={onGoImport} msg={`No hay datos por día para ${monthLabel(month)}. Importá el estado de cuenta (Excel) de Pedidos Ya.`} />;
 
   const metricas: [string, string][] = [['venta', 'Venta'], ['pedidos', 'Pedidos'], ['ticket', 'Ticket prom.']];
-  const grupos: string[] = verPor === 'marca' ? ['Craft', 'Craft Café'] : Array.from(new Set(comDia.map((r: ComDia) => r.sucursal))).sort() as string[];
+  const grupos: string[] = verPor === 'marca' ? ['Craft', 'Craft Café'] : Array.from(new Set(comDia.map((r: ComDia) => canonLocal(r.sucursal)))).sort() as string[];
 
   // data[grupo][dowIndex] = {pedidos, venta}
   type A = { pedidos: number; venta: number };
@@ -499,7 +505,7 @@ function DiaSemanaTab({ comDia, verPor, setVerPor, metrica, setMetrica, chartCol
   const totByDow: Record<number, A> = {};
   DOW.forEach(d => { totByDow[d.i] = zero(); });
   comDia.forEach((r: ComDia) => {
-    const g = verPor === 'marca' ? deriveMarca(r.sucursal) : r.sucursal;
+    const g = verPor === 'marca' ? deriveMarca(r.sucursal) : canonLocal(r.sucursal);
     const [y, m, dd] = r.fecha.split('-').map(Number);
     const dow = new Date(y, m - 1, dd).getDay();
     (data[g] ||= {}); (data[g][dow] ||= zero());
@@ -599,20 +605,20 @@ function PublicidadTab({ adsDia, periodo, verPor, setVerPor, semaforos, chartCol
   if (loading && adsDia.length === 0) return <Loader />;
   if (adsDia.length === 0) return <Empty onGoImport={onGoImport} msg={`No hay datos de publicidad para ${monthLabel(month)}. Importá el reporte detallado de campañas (Publicidad en la app → Descargar).`} />;
 
-  const grupos: string[] = verPor === 'marca' ? ['Craft', 'Craft Café'] : Array.from(new Set(adsDia.map((r: AdsDia) => r.sucursal))).sort() as string[];
+  const grupos: string[] = verPor === 'marca' ? ['Craft', 'Craft Café'] : Array.from(new Set(adsDia.map((r: AdsDia) => canonLocal(r.sucursal)))).sort() as string[];
 
   // ads por grupo × semana (fecha real)
   const ads: Record<string, { weeks: AdsAgg[]; mes: AdsAgg }> = {};
   const ensA = (g: string) => (ads[g] ||= { weeks: [zeroAds(), zeroAds(), zeroAds(), zeroAds()], mes: zeroAds() });
   const addA = (a: AdsAgg, r: AdsDia) => { a.costo += r.costo; a.ingresos += r.ingresos; a.ordenes += r.ordenes; };
-  adsDia.forEach((r: AdsDia) => { const g = verPor === 'marca' ? deriveMarca(r.sucursal) : r.sucursal; const w = weekOfMonth(r.fecha) - 1; const c = ensA(g); addA(c.weeks[w], r); addA(c.mes, r); });
+  adsDia.forEach((r: AdsDia) => { const g = verPor === 'marca' ? deriveMarca(r.sucursal) : canonLocal(r.sucursal); const w = weekOfMonth(r.fecha) - 1; const c = ensA(g); addA(c.weeks[w], r); addA(c.mes, r); });
   const totalAds = { weeks: [zeroAds(), zeroAds(), zeroAds(), zeroAds()], mes: zeroAds() };
   adsDia.forEach((r: AdsDia) => { const w = weekOfMonth(r.fecha) - 1; addA(totalAds.weeks[w], r); addA(totalAds.mes, r); });
 
   // venta por grupo × semana (para % inversión)
   const ventaCell: Record<string, { weeks: number[]; mes: number; mesExp: number | null }> = {};
   const ensV = (g: string) => (ventaCell[g] ||= { weeks: [0, 0, 0, 0], mes: 0, mesExp: null });
-  periodo.forEach((r: ComPeriodo) => { const g = verPor === 'marca' ? deriveMarca(r.sucursal) : r.sucursal; const c = ensV(g); if (r.semana >= 1 && r.semana <= 4) c.weeks[r.semana - 1] += r.venta; else c.mesExp = (c.mesExp || 0) + r.venta; });
+  periodo.forEach((r: ComPeriodo) => { const g = verPor === 'marca' ? deriveMarca(r.sucursal) : canonLocal(r.sucursal); const c = ensV(g); if (r.semana >= 1 && r.semana <= 4) c.weeks[r.semana - 1] += r.venta; else c.mesExp = (c.mesExp || 0) + r.venta; });
   const ventaOf = (g: string, w: number | 'mes'): number => { const c = ventaCell[g]; if (!c) return 0; if (w === 'mes') { const s = c.weeks.reduce((a, b) => a + b, 0); return s > 0 ? s : (c.mesExp || 0); } return c.weeks[w]; };
   const ventaTotal = (w: number | 'mes'): number => grupos.reduce((s, g) => s + ventaOf(g, w), 0);
 
@@ -746,7 +752,7 @@ function OperativoTab({ ops, verPor, setVerPor, semaforos, onGoImport, month, lo
   if (loading && ops.length === 0) return <Loader />;
   if (ops.length === 0) return <Empty onGoImport={onGoImport} msg={`No hay datos operativos para ${monthLabel(month)}. Importá el resumen de Operaciones (Reportes → Operaciones → Descargar).`} />;
 
-  const grupos: string[] = verPor === 'marca' ? ['Craft', 'Craft Café'] : Array.from(new Set(ops.map((r: OpsPeriodo) => r.sucursal))).sort() as string[];
+  const grupos: string[] = verPor === 'marca' ? ['Craft', 'Craft Café'] : Array.from(new Set(ops.map((r: OpsPeriodo) => canonLocal(r.sucursal)))).sort() as string[];
 
   // acumulador por grupo × semana: suma tiempos y promedia %
   type Acc = { noDisp: number; prepSum: number; rechazo: number; espera: number; reclamos: number; listos: number; n: number };
@@ -776,7 +782,7 @@ function OperativoTab({ ops, verPor, setVerPor, semaforos, onGoImport, month, lo
   const data: Record<string, { weeks: Acc[]; mesExp: Acc | null }> = {};
   const ens = (g: string) => (data[g] ||= { weeks: [zero(), zero(), zero(), zero()], mesExp: null });
   ops.forEach((r: OpsPeriodo) => {
-    const g = verPor === 'marca' ? deriveMarca(r.sucursal) : r.sucursal;
+    const g = verPor === 'marca' ? deriveMarca(r.sucursal) : canonLocal(r.sucursal);
     const c = ens(g);
     if (r.semana >= 1 && r.semana <= 4) add(c.weeks[r.semana - 1], r);
     else { (c.mesExp ||= zero()); add(c.mesExp, r); }
@@ -973,11 +979,11 @@ function ReclamosTab({ reclamos, comDia, reclamosPrev, comDiaPrev, month, semafo
   recl.forEach(r => { const k = r.motivo || 'Sin motivo'; (byMotivo[k] ||= { n: 0, monto: 0 }); byMotivo[k].n++; byMotivo[k].monto += Math.abs(r.monto); });
   const motivos = Object.entries(byMotivo).sort((a, b) => b[1].n - a[1].n);
   const bySuc: Record<string, { n: number; monto: number }> = {};
-  recl.forEach(r => { (bySuc[r.sucursal] ||= { n: 0, monto: 0 }); bySuc[r.sucursal].n++; bySuc[r.sucursal].monto += Math.abs(r.monto); });
+  recl.forEach(r => { const k = canonLocal(r.sucursal); (bySuc[k] ||= { n: 0, monto: 0 }); bySuc[k].n++; bySuc[k].monto += Math.abs(r.monto); });
   const sucursales = Object.entries(bySuc).sort((a, b) => b[1].monto - a[1].monto);
   // Pedidos por local (del resumen por día) para calcular la tasa de reclamos de cada local
   const pedidosPorSuc: Record<string, number> = {};
-  comDia.forEach(r => { pedidosPorSuc[r.sucursal] = (pedidosPorSuc[r.sucursal] || 0) + r.pedidos; });
+  comDia.forEach(r => { const k = canonLocal(r.sucursal); pedidosPorSuc[k] = (pedidosPorSuc[k] || 0) + r.pedidos; });
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
