@@ -1308,7 +1308,7 @@ function parsePerfSheet(rows: any[][]): PerfRow[] {
     const r = rows[i]; if (!r) continue;
     const suc = String(r[ci.suc] ?? '').trim(); if (!suc) continue;
     const marca = /caf/i.test(ci.tipo >= 0 ? String(r[ci.tipo] ?? '') : '') ? 'Café' : 'Resto';
-    out.push({ sucursal: suc, marca, impresiones: perfToInt(r[ci.imp]), sesiones: ci.ses >= 0 ? perfToInt(r[ci.ses]) : 0, ordenes: ci.ord >= 0 ? perfToInt(r[ci.ord]) : 0, cvr: ci.cvr >= 0 ? perfToCvr(r[ci.cvr]) : 0 });
+    out.push({ sucursal: canonLocal(suc), marca, impresiones: perfToInt(r[ci.imp]), sesiones: ci.ses >= 0 ? perfToInt(r[ci.ses]) : 0, ordenes: ci.ord >= 0 ? perfToInt(r[ci.ord]) : 0, cvr: ci.cvr >= 0 ? perfToCvr(r[ci.cvr]) : 0 });
   }
   return out;
 }
@@ -1362,7 +1362,7 @@ function PerformanceTab({ month, isReadOnly }: { month: string; isReadOnly: bool
       const { error: delErr } = await supabase.from('py_performance').delete().eq('anio', y).eq('mes', m);
       if (delErr) throw delErr;
       if (validas.length) {
-        const payload = validas.map(r => ({ anio: y, mes: m, sucursal: r.sucursal.trim(), marca: r.marca, impresiones: N(r.impresiones), sesiones: N(r.sesiones), ordenes: N(r.ordenes), cvr: N(r.cvr) }));
+        const payload = validas.map(r => ({ anio: y, mes: m, sucursal: canonLocal(r.sucursal), marca: r.marca, impresiones: N(r.impresiones), sesiones: N(r.sesiones), ordenes: N(r.ordenes), cvr: N(r.cvr) }));
         const { error } = await supabase.from('py_performance').insert(payload); if (error) throw error;
       }
       await load();
@@ -1958,7 +1958,7 @@ async function importOpsSummary(sheets: Record<string, any[][]>, names: string[]
   const out: OpsPeriodo[] = [];
   for (let i = f.headerRow + 1; i < rows.length; i++) {
     const r = rows[i]; if (!r) continue;
-    const sucursal = f.idx.name != null ? norm(r[f.idx.name]) : ''; if (!sucursal || /total/i.test(sucursal)) continue;
+    const sucursal = canonLocal(f.idx.name != null ? r[f.idx.name] : ''); if (!sucursal || /total/i.test(sucursal)) continue;
     out.push({
       anio: ctx.anio, mes: ctx.mes, semana: ctx.semana, sucursal, marca: deriveMarca(sucursal),
       no_disp_seg: f.idx.no_disp != null ? toNum(r[f.idx.no_disp]) : 0,
@@ -1989,7 +1989,7 @@ async function importResumenVentas(sheets: Record<string, any[][]>, names: strin
   const out: ComPeriodo[] = [];
   for (let i = f.headerRow + 1; i < rows.length; i++) {
     const r = rows[i]; if (!r) continue;
-    const sucursal = norm(r[f.idx.name]); if (!sucursal || /total/i.test(sucursal)) continue;
+    const sucursal = canonLocal(r[f.idx.name]); if (!sucursal || /total/i.test(sucursal)) continue;
     const pedidos = f.idx.pedidos != null ? Math.round(toNum(r[f.idx.pedidos])) : 0;
     const venta = f.idx.venta != null ? toNum(r[f.idx.venta]) : 0;
     if (pedidos === 0 && venta === 0) continue;
@@ -2058,7 +2058,7 @@ async function importConectividad(sheets: Record<string, any[][]>, names: string
   const dates = new Set<string>();
   for (let i = h.headerRow + 1; i < rows.length; i++) {
     const r = rows[i]; if (!r) continue;
-    const sucursal = localIdx >= 0 ? norm(r[localIdx]) : ''; const fecha = parseFechaISO(fechaIdx >= 0 ? r[fechaIdx] : '');
+    const sucursal = canonLocal(localIdx >= 0 ? r[localIdx] : ''); const fecha = parseFechaISO(fechaIdx >= 0 ? r[fechaIdx] : '');
     if (!sucursal || !fecha) continue;
     dates.add(fecha);
     const a = (map[`${fecha}|${sucursal}`] ||= { fecha, sucursal, marca: deriveMarca(sucursal), min_no_disp: 0, min_prog: 0 });
@@ -2088,7 +2088,7 @@ async function importPrep(sheets: Record<string, any[][]>, names: string[]): Pro
   const dates = new Set<string>();
   for (let i = h.headerRow + 1; i < rows.length; i++) {
     const r = rows[i]; if (!r) continue;
-    const sucursal = localIdx >= 0 ? norm(r[localIdx]) : ''; const fecha = parseFechaISO(fechaIdx >= 0 ? r[fechaIdx] : '');
+    const sucursal = canonLocal(localIdx >= 0 ? r[localIdx] : ''); const fecha = parseFechaISO(fechaIdx >= 0 ? r[fechaIdx] : '');
     if (!sucursal || !fecha) continue;
     dates.add(fecha);
     const prep_min = prepIdx >= 0 ? toNum(r[prepIdx]) : 0;
@@ -2119,7 +2119,7 @@ async function importAdsDetallado(sheets: Record<string, any[][]>, names: string
   for (let i = f.headerRow + 1; i < rows.length; i++) {
     const r = rows[i]; if (!r) continue;
     const fecha = parseFechaISO(f.idx.fecha != null ? r[f.idx.fecha] : ''); if (!fecha) continue;
-    const sucursal = f.idx.local != null ? norm(r[f.idx.local]) : ''; if (!sucursal) continue;
+    const sucursal = canonLocal(f.idx.local != null ? r[f.idx.local] : ''); if (!sucursal) continue;
     const campania = f.idx.campania != null ? (norm(r[f.idx.campania]) || '—') : '—';
     dates.add(fecha);
     const key = `${fecha}|${sucursal}|${campania}`;
@@ -2155,7 +2155,7 @@ async function importEstadoCuentaXLSX(sheets: Record<string, any[][]>, names: st
   const dates = new Set<string>();
   for (let i = headerRow + 1; i < s1.length; i++) {
     const r = s1[i]; if (!r) continue;
-    const sucursal = norm(r[idx.sucursal]); if (!sucursal) continue;
+    const sucursal = canonLocal(r[idx.sucursal]); if (!sucursal) continue;
     const fecha = parseFechaISO(r[idx.fecha]); if (!fecha) continue;
     dates.add(fecha);
     const key = `${fecha}|${sucursal}`;
@@ -2193,7 +2193,7 @@ async function importEstadoCuentaXLSX(sheets: Record<string, any[][]>, names: st
     if (!f || f.idx.monto == null) return;
     for (let i = f.headerRow + 1; i < rows.length; i++) {
       const r = rows[i]; if (!r) continue;
-      const sucursal = f.idx.sucursal != null ? norm(r[f.idx.sucursal]) : '';
+      const sucursal = canonLocal(f.idx.sucursal != null ? r[f.idx.sucursal] : '');
       const fecha = parseFechaISO(f.idx.fecha != null ? r[f.idx.fecha] : '');
       if (!sucursal || !fecha) continue;
       const monto = toNum(r[f.idx.monto]);
@@ -2245,7 +2245,7 @@ async function importOrderDetails(sheets: Record<string, any[][]>, names: string
   const dates = new Set<string>();
   for (let i = headerRow + 1; i < s1.length; i++) {
     const r = s1[i]; if (!r) continue;
-    const sucursal = norm(r[idx.local]); if (!sucursal) continue;
+    const sucursal = canonLocal(r[idx.local]); if (!sucursal) continue;
     const fecha = parseFechaISO(r[idx.fecha]); if (!fecha) continue;
     dates.add(fecha);
     const key = `${fecha}|${sucursal}`;
