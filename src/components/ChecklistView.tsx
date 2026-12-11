@@ -12,7 +12,7 @@
  */
 import React, { useState, useEffect, useMemo } from 'react';
 import { motion } from 'motion/react';
-import { CheckSquare, Plus, Trash2, Clock, Calendar, ListChecks, Check, X, Users, Bell } from 'lucide-react';
+import { CheckSquare, Plus, Trash2, Clock, Calendar, ListChecks, Check, X, Users, Bell, ChevronRight } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { supabase } from '../lib/supabase';
 import { Branch } from '../types';
@@ -100,9 +100,6 @@ export default function ChecklistView({
   // Marcas de todo el período visible (semana + mes) para saber si una periódica ya se cumplió
   const [marcasMes, setMarcasMes] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
-
-  // Turno con el que trabaja el subordinado (elige el suyo al abrir su check-list)
-  const [miTurno, setMiTurno] = useState<'Mañana' | 'Tarde'>('Mañana');
 
   // Las tareas que ve/marca este usuario son las de SU propio rol
   const miRol = roleKey;
@@ -279,15 +276,15 @@ export default function ChecklistView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [modoMonitoreo, branches, rolesConTareas]);
 
-  // Tareas propias (rol del usuario) — vista del encargado que ejecuta
+  // Tareas propias (rol del usuario) — vista del encargado que ejecuta.
+  // Trae TODO el día (mañana + tarde); el turno se muestra adentro de cada tipo de check-list.
   const misTareasHoy = useMemo(() => {
     return tareas.filter(t =>
       t.role === miRol &&
       t.weekday === diaSemana &&
-      (!t.turno || t.turno === miTurno) &&
       (!t.branch_id || t.branch_id === 'all' || t.branch_id === selectedBranchId)
     ).sort((a, b) => String(a.time || '').localeCompare(String(b.time || '')));
-  }, [tareas, miRol, diaSemana, miTurno, selectedBranchId]);
+  }, [tareas, miRol, diaSemana, selectedBranchId]);
 
   // Periódicas (semanales/mensuales) del rol del subordinado — no dependen del día ni del turno
   const misPeriodicas = useMemo(() => {
@@ -333,16 +330,15 @@ export default function ChecklistView({
     await cargarMarcas();
   };
 
-  // Tareas del rol y sucursal que el líder está monitoreando (diarias del turno elegido)
+  // Tareas del rol y sucursal que el líder está monitoreando (todo el día: mañana + tarde)
   const tareasMonitor = useMemo(() => {
     if (!modoMonitoreo || !monitorRol) return [];
     return tareas.filter(t =>
       t.role === monitorRol &&
       t.weekday === diaSemana &&
-      (!t.turno || t.turno === miTurno) &&
       (!t.branch_id || t.branch_id === 'all' || t.branch_id === monitorBranch)
     ).sort((a, b) => String(a.time || '').localeCompare(String(b.time || '')));
-  }, [tareas, monitorRol, monitorBranch, diaSemana, miTurno, modoMonitoreo]);
+  }, [tareas, monitorRol, monitorBranch, diaSemana, modoMonitoreo]);
 
   // Periódicas (semanales/mensuales) del rol monitoreado
   const periodicasMonitor = useMemo(() => {
@@ -377,11 +373,20 @@ export default function ChecklistView({
     );
   };
 
-  // Diarias del día/turno agrupadas por categoría
+  // Diarias del día agrupadas por categoría (tipo de check-list)
   const tareasVistaPorCat = useMemo(() => agruparPorCategoria(tareasVista), [tareasVista, categorias]);
-  // Mostrar el encabezado de categoría solo si hay más de un tipo, o si el único no es "General"
-  const mostrarCategorias = tareasVistaPorCat.length > 1
-    || (tareasVistaPorCat.length === 1 && tareasVistaPorCat[0][0] !== 'General');
+
+  // Dentro de un tipo, separar las tareas por turno (Mañana / Tarde / Sin turno)
+  const porTurno = (lista: Tarea[]): Array<[string, Tarea[]]> => ([
+    ['Mañana', lista.filter(t => t.turno === 'Mañana')],
+    ['Tarde', lista.filter(t => t.turno === 'Tarde')],
+    ['Sin turno', lista.filter(t => !t.turno)],
+  ] as Array<[string, Tarea[]]>).filter(([, l]) => l.length > 0);
+
+  // Acordeón: qué tipos de check-list están abiertos. Si hay uno solo, abre por defecto.
+  const [tiposAbiertos, setTiposAbiertos] = useState<Record<string, boolean>>({});
+  const tipoAbierto = (cat: string) => tiposAbiertos[cat] ?? (tareasVistaPorCat.length === 1);
+  const toggleTipo = (cat: string) => setTiposAbiertos(p => ({ ...p, [cat]: !tipoAbierto(cat) }));
 
   // Tareas del rol que se está administrando (el elegido en el selector)
   // Tareas de los roles seleccionados (para el contador del encabezado)
@@ -482,7 +487,7 @@ export default function ChecklistView({
 
   // Avisa al líder por mail cuando el operativo COMPLETA un check-list (una categoría) del turno.
   // No bloquea la UI ni muestra error si el mail falla (la función deduplica server-side).
-  const notificarChecklistCompleto = async (categoria: string, tasks: Tarea[]) => {
+  const notificarChecklistCompleto = async (categoria: string, tasks: Tarea[], turno: string) => {
     try {
       const { data: { session } } = await supabase.auth.getSession();
       await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/notify-checklist`, {
@@ -495,7 +500,7 @@ export default function ChecklistView({
         body: JSON.stringify({
           role: miRol,
           role_label: currentUserRole || miRol,
-          turno: miTurno,
+          turno,
           categoria,
           fecha,
           branch_id: selectedBranchId,
@@ -525,17 +530,19 @@ export default function ChecklistView({
       marked_at: new Date().toISOString()
     }, { onConflict: 'task_id,branch_id,date' });
     if (error) { alert('Error al guardar: ' + error.message); return; }
-    // ¿Con esta tilde el operativo completó TODO el check-list (la CATEGORÍA) de este tipo?
-    // El aviso es POR check-list: cada tipo (Apertura, Limpieza…) tiene su propia perilla.
+    // ¿Con esta tilde se completó TODO el check-list (tipo + turno)?
+    // El aviso es POR check-list y por turno: cada tipo (Apertura, Cierre…) tiene su perilla,
+    // y mañana/tarde del mismo tipo avisan por separado.
     // Solo en la vista del propio rol (no cuando un líder monitorea) y en una sucursal concreta.
     if (nuevoEstado && !modoMonitoreo && selectedBranchId !== 'all') {
       const tarea = misTareasHoy.find(t => t.id === taskId);
       const cat = tarea?.categoria || 'General';
+      const tu = tarea?.turno || '';
       const catCfg = categorias.find(c => c.name === cat);
       if (catCfg?.notify_on_complete) {
-        const grupoCat = misTareasHoy.filter(t => (t.categoria || 'General') === cat);
-        const completo = grupoCat.every(t => t.id === taskId ? true : !!marcas[t.id]?.done);
-        if (completo) notificarChecklistCompleto(cat, grupoCat);
+        const grupo = misTareasHoy.filter(t => (t.categoria || 'General') === cat && (t.turno || '') === tu);
+        const completo = grupo.every(t => t.id === taskId ? true : !!marcas[t.id]?.done);
+        if (completo) notificarChecklistCompleto(cat, grupo, tu);
       }
     }
     await cargarMarcas();
@@ -642,18 +649,6 @@ export default function ChecklistView({
                 {DIAS.find(d => d.id === diaSemana)?.label}
               </span>
             </div>
-            {(
-              <div className="flex items-center gap-1.5">
-                <span className="text-[8px] font-black uppercase text-text-dim tracking-widest mr-1">{modoMonitoreo ? 'Turno:' : 'Mi turno:'}</span>
-                {(['Mañana', 'Tarde'] as const).map(tu => (
-                  <button key={tu} type="button" onClick={() => setMiTurno(tu)}
-                    className={cn("px-3 py-1.5 rounded text-[9px] font-black uppercase border transition-all",
-                      miTurno === tu ? "bg-amber-500 text-white border-amber-500" : "bg-bg-accent text-text-dim border-border-dim hover:border-amber-500/50")}>
-                    {tu}
-                  </button>
-                ))}
-              </div>
-            )}
             {modoMonitoreo && (
               <div className="flex items-center gap-2 flex-wrap">
                 <select value={monitorBranch} onChange={e => setMonitorBranch(e.target.value)}
@@ -685,28 +680,53 @@ export default function ChecklistView({
               {modoMonitoreo ? 'Este rol no tiene tareas cargadas.' : 'No hay tareas cargadas para este día.'}
             </p>
           ) : tareasVista.length === 0 ? (
-            <p className="text-[9px] font-bold uppercase text-text-dim px-1">Sin tareas diarias para el {miTurno === 'Mañana' ? 'turno mañana' : 'turno tarde'} de este día.</p>
-          ) : !mostrarCategorias ? (
-            <div className="space-y-2">
-              {tareasVista.map(filaDiaria)}
-            </div>
+            <p className="text-[9px] font-bold uppercase text-text-dim px-1">Sin check-lists diarios para este día.</p>
           ) : (
-            <div className="space-y-4">
+            <div className="space-y-3">
               {tareasVistaPorCat.map(([cat, lista]) => {
                 const hechasCat = lista.filter(t => marcas[t.id]?.done).length;
                 const completaCat = hechasCat === lista.length;
+                const abierto = tipoAbierto(cat);
                 return (
-                  <div key={cat} className="space-y-2">
-                    <div className="flex items-center justify-between border-b border-violet-500/30 pb-1">
-                      <p className="text-[9px] font-black uppercase tracking-widest text-violet-500 flex items-center gap-1.5">
-                        <ListChecks size={12} /> Check-List de {cat}
-                      </p>
-                      <span className={cn("text-[9px] font-mono font-black",
+                  <div key={cat} className="bg-bg-card border border-border-dim rounded-lg overflow-hidden">
+                    {/* Encabezado del tipo de check-list: muestra progreso, abre/cierra */}
+                    <button type="button" onClick={() => toggleTipo(cat)}
+                      className={cn("w-full flex items-center gap-3 px-4 py-3 text-left transition-all hover:bg-bg-accent",
+                        completaCat ? "bg-emerald-500/5" : "")}>
+                      <ChevronRight size={16} className={cn("text-text-dim shrink-0 transition-transform", abierto && "rotate-90")} />
+                      <ListChecks size={15} className="text-violet-500 shrink-0" />
+                      <span className="flex-1 text-[12px] font-black uppercase tracking-wide text-text-main">
+                        Check-List de {cat}
+                      </span>
+                      {completaCat && <Check size={14} className="text-emerald-500 shrink-0" strokeWidth={3} />}
+                      <span className={cn("text-[11px] font-mono font-black shrink-0",
                         completaCat ? "text-emerald-500" : hechasCat > 0 ? "text-amber-500" : "text-text-dim")}>
                         {hechasCat}/{lista.length}
                       </span>
-                    </div>
-                    {lista.map(filaDiaria)}
+                    </button>
+                    {/* Al abrir: tareas separadas por turno (Mañana / Tarde) */}
+                    {abierto && (
+                      <div className="px-3 pb-3 pt-1 space-y-3 border-t border-border-dim">
+                        {porTurno(lista).map(([turno, tl]) => {
+                          const hechasTu = tl.filter(t => marcas[t.id]?.done).length;
+                          return (
+                            <div key={turno} className="space-y-2">
+                              <div className="flex items-center justify-between pt-1">
+                                <span className={cn("text-[9px] font-black uppercase tracking-widest flex items-center gap-1.5",
+                                  turno === 'Mañana' ? "text-amber-600" : turno === 'Tarde' ? "text-blue-500" : "text-text-dim")}>
+                                  <Clock size={11} /> {turno}
+                                </span>
+                                <span className={cn("text-[9px] font-mono font-black",
+                                  hechasTu === tl.length ? "text-emerald-500" : hechasTu > 0 ? "text-amber-500" : "text-text-dim")}>
+                                  {hechasTu}/{tl.length}
+                                </span>
+                              </div>
+                              {tl.map(filaDiaria)}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 );
               })}
