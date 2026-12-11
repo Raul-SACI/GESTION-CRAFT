@@ -67,6 +67,7 @@ interface Categoria {
   name: string;
   sort_order: number;
   active: boolean;
+  notify_on_complete?: boolean; // avisar al líder al completar este tipo de check-list
 }
 
 export default function ChecklistView({
@@ -145,7 +146,6 @@ export default function ChecklistView({
   const [nuevoTurno, setNuevoTurno] = useState<'Mañana' | 'Tarde'>('Mañana');
   const [nuevaHora, setNuevaHora] = useState('');
   const [nuevasSucursales, setNuevasSucursales] = useState<string[]>(['all']); // 'all' = todas, o varias sucursales
-  const [nuevoAvisar, setNuevoAvisar] = useState(false); // avisar al líder por mail al completar este check-list
   const [nuevaCategoria, setNuevaCategoria] = useState('General'); // tipo de check-list (Apertura, Limpieza, Cierre…)
   const [agregandoCategoria, setAgregandoCategoria] = useState(false);
   const [nombreNuevaCategoria, setNombreNuevaCategoria] = useState('');
@@ -202,6 +202,16 @@ export default function ChecklistView({
     if (error) { alert('Error al crear la categoría: ' + error.message); return; }
     setNuevaCategoria(name);
     setAgregandoCategoria(false); setNombreNuevaCategoria('');
+    await cargarCategorias();
+  };
+
+  // Enciende/apaga el aviso al líder para TODO un tipo de check-list (categoría)
+  const toggleCategoriaAvisa = async (cat: Categoria) => {
+    const { error } = await supabase
+      .from('checklist_categorias')
+      .update({ notify_on_complete: !cat.notify_on_complete })
+      .eq('id', cat.id);
+    if (error) { alert('Error al guardar el aviso: ' + error.message); return; }
     await cargarCategorias();
   };
 
@@ -400,11 +410,6 @@ export default function ChecklistView({
         {t.turno && (
           <span className="text-[8px] font-black uppercase px-2 py-0.5 rounded shrink-0 text-amber-600 bg-amber-500/10 border border-amber-500/30">{t.turno}</span>
         )}
-        {t.notify_on_complete && (
-          <span title="Avisa al líder por mail al completar" className="text-[8px] font-black uppercase px-2 py-0.5 rounded shrink-0 flex items-center gap-1 text-emerald-600 bg-emerald-500/10 border border-emerald-500/30">
-            <Bell size={9} /> Avisa
-          </span>
-        )}
         <span className={cn(
           "text-[8px] font-black uppercase px-2 py-0.5 rounded shrink-0 flex items-center gap-1",
           esTodas ? "text-text-dim bg-bg-accent border border-border-dim" : "text-brand-500 bg-brand-500/10"
@@ -521,15 +526,14 @@ export default function ChecklistView({
     }, { onConflict: 'task_id,branch_id,date' });
     if (error) { alert('Error al guardar: ' + error.message); return; }
     // ¿Con esta tilde el operativo completó TODO el check-list (la CATEGORÍA) de este tipo?
-    // El aviso es por categoría: completar "Apertura" dispara el mail de Apertura; "Limpieza" el suyo.
+    // El aviso es POR check-list: cada tipo (Apertura, Limpieza…) tiene su propia perilla.
     // Solo en la vista del propio rol (no cuando un líder monitorea) y en una sucursal concreta.
-    // Solo avisa si ese check-list está marcado para avisar (alguna de sus tareas tiene
-    // notify_on_complete). Así no se dispara mail con todos los check-list, solo los elegidos.
     if (nuevoEstado && !modoMonitoreo && selectedBranchId !== 'all') {
       const tarea = misTareasHoy.find(t => t.id === taskId);
       const cat = tarea?.categoria || 'General';
-      const grupoCat = misTareasHoy.filter(t => (t.categoria || 'General') === cat);
-      if (grupoCat.length > 0 && grupoCat.some(t => t.notify_on_complete)) {
+      const catCfg = categorias.find(c => c.name === cat);
+      if (catCfg?.notify_on_complete) {
+        const grupoCat = misTareasHoy.filter(t => (t.categoria || 'General') === cat);
         const completo = grupoCat.every(t => t.id === taskId ? true : !!marcas[t.id]?.done);
         if (completo) notificarChecklistCompleto(cat, grupoCat);
       }
@@ -558,7 +562,6 @@ export default function ChecklistView({
           tipo: nuevoTipo,
           time: nuevaHora || null,
           categoria: nuevaCategoria || 'General',
-          notify_on_complete: nuevoAvisar,
           created_by: currentUserName || '—',
           created_at: new Date().toISOString(),
         };
@@ -573,7 +576,7 @@ export default function ChecklistView({
     });
     const { error } = await supabase.from('checklist_tasks').insert(filas);
     if (error) { alert('Error al guardar: ' + error.message); return; }
-    setNuevaTarea(''); setNuevaHora(''); setNuevoAvisar(false);
+    setNuevaTarea(''); setNuevaHora('');
     await cargarTareas();
   };
 
@@ -816,6 +819,35 @@ export default function ChecklistView({
             </div>
           </div>
 
+          {/* Avisos por tipo de check-list (una perilla por check-list, no por tarea) */}
+          <div className="bg-bg-card border border-border-dim rounded-lg p-4 space-y-2.5">
+            <div className="flex items-center gap-2 flex-wrap">
+              <Bell size={15} className="text-emerald-600" />
+              <span className="text-[10px] font-black uppercase tracking-widest text-text-main">Avisos por check-list</span>
+              <span className="text-[8px] font-bold uppercase text-text-dim">(al completarse, avisa por mail al líder según las reglas configuradas)</span>
+            </div>
+            <div className="space-y-1.5">
+              {categorias.length === 0 && (
+                <p className="text-[9px] font-bold uppercase text-text-dim">No hay tipos de check-list cargados.</p>
+              )}
+              {categorias.map(c => (
+                <div key={c.id} className="flex items-center justify-between gap-2 bg-bg-accent border border-border-dim rounded px-3 py-2">
+                  <span className="text-[11px] font-black uppercase text-text-main flex items-center gap-2">
+                    <span className="text-violet-500">●</span> Check-List de {c.name}
+                  </span>
+                  <button type="button" onClick={() => toggleCategoriaAvisa(c)} className="flex items-center gap-2 shrink-0">
+                    <span className={cn("text-[9px] font-black uppercase", c.notify_on_complete ? "text-emerald-600" : "text-text-dim")}>
+                      {c.notify_on_complete ? 'Avisa' : 'No avisa'}
+                    </span>
+                    <span className={cn("relative inline-flex h-4 w-7 items-center rounded-full transition-colors", c.notify_on_complete ? "bg-emerald-500" : "bg-border-dim")}>
+                      <span className={cn("inline-block h-3 w-3 transform rounded-full bg-white transition-transform", c.notify_on_complete ? "translate-x-3.5" : "translate-x-0.5")} />
+                    </span>
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+
           {/* Alta */}
           <div className="bg-bg-sidebar border border-border-dim rounded-lg p-5 space-y-3">
             <h3 className="text-[10px] font-black uppercase tracking-widest text-brand-500 flex items-center gap-2">
@@ -916,19 +948,6 @@ export default function ChecklistView({
                 </button>
               ))}
             </div>
-
-            {/* Avisar por mail al líder cuando se complete este check-list */}
-            <button type="button" onClick={() => setNuevoAvisar(v => !v)}
-              className={cn("w-full flex items-center justify-between gap-2 rounded px-3 py-2 border transition-all text-left",
-                nuevoAvisar ? "bg-emerald-500/10 border-emerald-500/50" : "bg-bg-accent border-border-dim hover:border-emerald-500/40")}>
-              <span className="flex items-center gap-2">
-                <Bell size={13} className={nuevoAvisar ? "text-emerald-600" : "text-text-dim"} />
-                <span className="text-[10px] font-black uppercase tracking-wide text-text-main">Avisar al líder por mail al completar</span>
-              </span>
-              <span className={cn("relative inline-flex h-4 w-7 items-center rounded-full transition-colors", nuevoAvisar ? "bg-emerald-500" : "bg-border-dim")}>
-                <span className={cn("inline-block h-3 w-3 transform rounded-full bg-white transition-transform", nuevoAvisar ? "translate-x-3.5" : "translate-x-0.5")} />
-              </span>
-            </button>
 
             <div className="flex flex-wrap items-center gap-2">
               <input type="time" value={nuevaHora} onChange={e => setNuevaHora(e.target.value)}
