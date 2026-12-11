@@ -489,13 +489,17 @@ export default function ChecklistView({
   // No bloquea la UI ni muestra error si el mail falla (la función deduplica server-side).
   const notificarChecklistCompleto = async (categoria: string, tasks: Tarea[], turno: string) => {
     try {
+      // La app no usa Supabase Auth (login propio por roles), así que si no hay sesión
+      // usamos el anon key como bearer: es un JWT válido y pasa el Verify JWT del gateway.
+      const anon = import.meta.env.VITE_SUPABASE_ANON_KEY;
       const { data: { session } } = await supabase.auth.getSession();
+      const token = session?.access_token || anon;
       await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/notify-checklist`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${session?.access_token}`,
-          'apikey': import.meta.env.VITE_SUPABASE_ANON_KEY,
+          'Authorization': `Bearer ${token}`,
+          'apikey': anon,
         },
         body: JSON.stringify({
           role: miRol,
