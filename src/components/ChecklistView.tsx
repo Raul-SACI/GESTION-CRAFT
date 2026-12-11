@@ -53,12 +53,20 @@ interface Tarea {
   time: string | null;
   created_by?: string;
   notify_on_complete?: boolean;   // avisar por mail al líder cuando se completa este check-list
+  categoria?: string;             // tipo de check-list: Apertura, Limpieza, Cierre, etc.
 }
 
 interface RolConfig {
   id: string;
   name: string;
   access_scope?: string;
+}
+
+interface Categoria {
+  id: number;
+  name: string;
+  sort_order: number;
+  active: boolean;
 }
 
 export default function ChecklistView({
@@ -84,6 +92,7 @@ export default function ChecklistView({
   const [monitorBranch, setMonitorBranch] = useState<string>('');
   const [tareas, setTareas] = useState<Tarea[]>([]);
   const [rolesDisponibles, setRolesDisponibles] = useState<RolConfig[]>([]);
+  const [categorias, setCategorias] = useState<Categoria[]>([]);
   // Rol para el que se están armando las tareas (lo elige quien administra)
   const [rolesDestino, setRolesDestino] = useState<string[]>([]); // se puede armar para varios roles a la vez
   const [marcas, setMarcas] = useState<Record<string, { id: string; done: boolean; by?: string }>>({});
@@ -137,6 +146,9 @@ export default function ChecklistView({
   const [nuevaHora, setNuevaHora] = useState('');
   const [nuevasSucursales, setNuevasSucursales] = useState<string[]>(['all']); // 'all' = todas, o varias sucursales
   const [nuevoAvisar, setNuevoAvisar] = useState(false); // avisar al líder por mail al completar este check-list
+  const [nuevaCategoria, setNuevaCategoria] = useState('General'); // tipo de check-list (Apertura, Limpieza, Cierre…)
+  const [agregandoCategoria, setAgregandoCategoria] = useState(false);
+  const [nombreNuevaCategoria, setNombreNuevaCategoria] = useState('');
   const toggleSucursal = (id: string) => {
     if (id === 'all') { setNuevasSucursales(['all']); return; }
     setNuevasSucursales(prev => {
@@ -159,6 +171,38 @@ export default function ChecklistView({
         setRolesDestino([buscado?.id || roles[0].id]);
       }
     } catch { setRolesDisponibles([]); }
+  };
+
+  const cargarCategorias = async () => {
+    try {
+      const { data } = await supabase
+        .from('checklist_categorias')
+        .select('*')
+        .eq('active', true)
+        .order('sort_order');
+      setCategorias((data as Categoria[]) || []);
+    } catch { setCategorias([]); }
+  };
+
+  // Crea una categoría nueva (tipo de check-list) y la deja seleccionada
+  const crearCategoria = async () => {
+    const name = nombreNuevaCategoria.trim();
+    if (!name) return;
+    // Si ya existe (ignorando mayúsculas), solo seleccionarla
+    const existente = categorias.find(c => c.name.toLowerCase() === name.toLowerCase());
+    if (existente) {
+      setNuevaCategoria(existente.name);
+      setAgregandoCategoria(false); setNombreNuevaCategoria('');
+      return;
+    }
+    const maxOrder = categorias.reduce((m, c) => Math.max(m, c.sort_order), 0);
+    const { error } = await supabase
+      .from('checklist_categorias')
+      .insert({ name, sort_order: maxOrder + 1, active: true });
+    if (error) { alert('Error al crear la categoría: ' + error.message); return; }
+    setNuevaCategoria(name);
+    setAgregandoCategoria(false); setNombreNuevaCategoria('');
+    await cargarCategorias();
   };
 
   const cargarTareas = async () => {
@@ -203,7 +247,7 @@ export default function ChecklistView({
     } catch { setMarcasMes([]); }
   };
 
-  useEffect(() => { cargarTareas(); cargarRoles(); }, []);
+  useEffect(() => { cargarTareas(); cargarRoles(); cargarCategorias(); }, []);
   useEffect(() => { cargarMarcas(); cargarMarcasMes(); }, [fecha, branchMarcas]);
 
   // Roles que tienen al menos una tarea creada (para que el líder elija a quién monitorear).
@@ -307,6 +351,28 @@ export default function ChecklistView({
   const semanalesVista = useMemo(() => periodicasVista.filter(t => t.tipo === 'semanal'), [periodicasVista]);
   const mensualesVista = useMemo(() => periodicasVista.filter(t => t.tipo === 'mensual'), [periodicasVista]);
 
+  // Orden de una categoría según checklist_categorias (las no listadas van al final, alfabético)
+  const ordenCategoria = (name: string) =>
+    categorias.find(c => c.name === name)?.sort_order ?? 9999;
+
+  // Agrupa una lista de tareas por categoría (tipo de check-list), respetando el orden configurado
+  const agruparPorCategoria = (lista: Tarea[]): Array<[string, Tarea[]]> => {
+    const grupos: Record<string, Tarea[]> = {};
+    lista.forEach(t => {
+      const cat = t.categoria || 'General';
+      (grupos[cat] ||= []).push(t);
+    });
+    return Object.entries(grupos).sort(
+      (a, b) => ordenCategoria(a[0]) - ordenCategoria(b[0]) || a[0].localeCompare(b[0])
+    );
+  };
+
+  // Diarias del día/turno agrupadas por categoría
+  const tareasVistaPorCat = useMemo(() => agruparPorCategoria(tareasVista), [tareasVista, categorias]);
+  // Mostrar el encabezado de categoría solo si hay más de un tipo, o si el único no es "General"
+  const mostrarCategorias = tareasVistaPorCat.length > 1
+    || (tareasVistaPorCat.length === 1 && tareasVistaPorCat[0][0] !== 'General');
+
   // Tareas del rol que se está administrando (el elegido en el selector)
   // Tareas de los roles seleccionados (para el contador del encabezado)
   const tareasQueArmo = useMemo(() =>
@@ -328,6 +394,9 @@ export default function ChecklistView({
     return (
       <div key={t.id} className="flex items-center gap-2 bg-bg-card border border-border-dim rounded px-3 py-2">
         <span className="flex-1 text-[11px] font-bold uppercase text-text-main">{t.task}</span>
+        {t.categoria && t.categoria !== 'General' && (
+          <span className="text-[8px] font-black uppercase px-2 py-0.5 rounded shrink-0 text-violet-600 bg-violet-500/10 border border-violet-500/30">{t.categoria}</span>
+        )}
         {t.turno && (
           <span className="text-[8px] font-black uppercase px-2 py-0.5 rounded shrink-0 text-amber-600 bg-amber-500/10 border border-amber-500/30">{t.turno}</span>
         )}
@@ -354,9 +423,61 @@ export default function ChecklistView({
     );
   };
 
-  // Avisa al líder por mail cuando el operativo COMPLETA su check-list del turno.
+  // Fila de una tarea diaria en la vista de marcado (reutilizable para cada grupo/categoría)
+  const filaDiaria = (t: Tarea) => {
+    const marca = marcas[t.id];
+    const hecha = marca?.done;
+    return (
+      <div key={t.id}
+        onClick={() => { if (!modoMonitoreo) toggleMarca(t.id); }}
+        className={cn(
+          "flex items-center gap-3 p-3.5 rounded-lg border transition-all",
+          modoMonitoreo ? "cursor-default" : "cursor-pointer",
+          hecha
+            ? "bg-emerald-500/5 border-emerald-500/30"
+            : modoMonitoreo
+              ? "bg-red-500/5 border-red-500/30"
+              : "bg-bg-card border-border-dim hover:border-brand-500/40"
+        )}>
+        <div className={cn(
+          "w-5 h-5 rounded border-2 flex items-center justify-center shrink-0 transition-all",
+          hecha ? "bg-emerald-500 border-emerald-500" : modoMonitoreo ? "border-red-500/50" : "border-border-dim"
+        )}>
+          {hecha && <Check size={13} className="text-white" strokeWidth={3} />}
+        </div>
+        <div className="flex-1 min-w-0">
+          <p className={cn("text-[11px] font-bold uppercase",
+            hecha ? "text-text-dim line-through" : "text-text-main")}>{t.task}</p>
+          {marca?.by && hecha ? (
+            <p className="text-[8px] font-bold uppercase text-emerald-600 mt-0.5">Marcada por {marca.by}</p>
+          ) : modoMonitoreo && !hecha ? (
+            <p className="text-[8px] font-black uppercase text-red-500 mt-0.5">Pendiente</p>
+          ) : null}
+        </div>
+        {(() => {
+          const esTodas = !t.branch_id || t.branch_id === 'all';
+          const suc = esTodas ? 'Todas' : (branches.find(b => b.id === t.branch_id)?.name || t.branch_id);
+          return (
+            <span className={cn(
+              "text-[8px] font-black uppercase px-2 py-0.5 rounded shrink-0 flex items-center gap-1",
+              esTodas ? "text-text-dim bg-bg-accent border border-border-dim" : "text-brand-500 bg-brand-500/10"
+            )}>
+              <Users size={9} /> {suc}
+            </span>
+          );
+        })()}
+        {t.time && (
+          <span className="text-[9px] font-mono font-black text-text-dim flex items-center gap-1 shrink-0">
+            <Clock size={11} /> {t.time}
+          </span>
+        )}
+      </div>
+    );
+  };
+
+  // Avisa al líder por mail cuando el operativo COMPLETA un check-list (una categoría) del turno.
   // No bloquea la UI ni muestra error si el mail falla (la función deduplica server-side).
-  const notificarChecklistCompleto = async () => {
+  const notificarChecklistCompleto = async (categoria: string, tasks: Tarea[]) => {
     try {
       const { data: { session } } = await supabase.auth.getSession();
       await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/notify-checklist`, {
@@ -370,11 +491,12 @@ export default function ChecklistView({
           role: miRol,
           role_label: currentUserRole || miRol,
           turno: miTurno,
+          categoria,
           fecha,
           branch_id: selectedBranchId,
           branch_name: branches.find(b => b.id === selectedBranchId)?.name || selectedBranchId,
           by: currentUserName || '',
-          tasks: misTareasHoy.map(t => t.task),
+          tasks: tasks.map(t => t.task),
         }),
       });
     } catch (e) { console.warn('No se pudo notificar el check-list completo:', e); }
@@ -398,13 +520,19 @@ export default function ChecklistView({
       marked_at: new Date().toISOString()
     }, { onConflict: 'task_id,branch_id,date' });
     if (error) { alert('Error al guardar: ' + error.message); return; }
-    // ¿Con esta tilde el operativo completó TODAS sus tareas diarias del turno?
+    // ¿Con esta tilde el operativo completó TODO el check-list (la CATEGORÍA) de este tipo?
+    // El aviso es por categoría: completar "Apertura" dispara el mail de Apertura; "Limpieza" el suyo.
     // Solo en la vista del propio rol (no cuando un líder monitorea) y en una sucursal concreta.
-    // Solo avisa si ESTE check-list está marcado para avisar (alguna de sus tareas tiene
+    // Solo avisa si ese check-list está marcado para avisar (alguna de sus tareas tiene
     // notify_on_complete). Así no se dispara mail con todos los check-list, solo los elegidos.
-    if (nuevoEstado && !modoMonitoreo && selectedBranchId !== 'all' && misTareasHoy.length > 0 && misTareasHoy.some(t => t.notify_on_complete)) {
-      const completo = misTareasHoy.every(t => t.id === taskId ? true : !!marcas[t.id]?.done);
-      if (completo) notificarChecklistCompleto();
+    if (nuevoEstado && !modoMonitoreo && selectedBranchId !== 'all') {
+      const tarea = misTareasHoy.find(t => t.id === taskId);
+      const cat = tarea?.categoria || 'General';
+      const grupoCat = misTareasHoy.filter(t => (t.categoria || 'General') === cat);
+      if (grupoCat.length > 0 && grupoCat.some(t => t.notify_on_complete)) {
+        const completo = grupoCat.every(t => t.id === taskId ? true : !!marcas[t.id]?.done);
+        if (completo) notificarChecklistCompleto(cat, grupoCat);
+      }
     }
     await cargarMarcas();
   };
@@ -429,6 +557,7 @@ export default function ChecklistView({
           task: nuevaTarea.trim(),
           tipo: nuevoTipo,
           time: nuevaHora || null,
+          categoria: nuevaCategoria || 'General',
           notify_on_complete: nuevoAvisar,
           created_by: currentUserName || '—',
           created_at: new Date().toISOString(),
@@ -554,55 +683,27 @@ export default function ChecklistView({
             </p>
           ) : tareasVista.length === 0 ? (
             <p className="text-[9px] font-bold uppercase text-text-dim px-1">Sin tareas diarias para el {miTurno === 'Mañana' ? 'turno mañana' : 'turno tarde'} de este día.</p>
-          ) : (
+          ) : !mostrarCategorias ? (
             <div className="space-y-2">
-              {tareasVista.map((t: Tarea) => {
-                const marca = marcas[t.id];
-                const hecha = marca?.done;
+              {tareasVista.map(filaDiaria)}
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {tareasVistaPorCat.map(([cat, lista]) => {
+                const hechasCat = lista.filter(t => marcas[t.id]?.done).length;
+                const completaCat = hechasCat === lista.length;
                 return (
-                  <div key={t.id}
-                    onClick={() => { if (!modoMonitoreo) toggleMarca(t.id); }}
-                    className={cn(
-                      "flex items-center gap-3 p-3.5 rounded-lg border transition-all",
-                      modoMonitoreo ? "cursor-default" : "cursor-pointer",
-                      hecha
-                        ? "bg-emerald-500/5 border-emerald-500/30"
-                        : modoMonitoreo
-                          ? "bg-red-500/5 border-red-500/30"
-                          : "bg-bg-card border-border-dim hover:border-brand-500/40"
-                    )}>
-                    <div className={cn(
-                      "w-5 h-5 rounded border-2 flex items-center justify-center shrink-0 transition-all",
-                      hecha ? "bg-emerald-500 border-emerald-500" : modoMonitoreo ? "border-red-500/50" : "border-border-dim"
-                    )}>
-                      {hecha && <Check size={13} className="text-white" strokeWidth={3} />}
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <p className={cn("text-[11px] font-bold uppercase",
-                        hecha ? "text-text-dim line-through" : "text-text-main")}>{t.task}</p>
-                      {marca?.by && hecha ? (
-                        <p className="text-[8px] font-bold uppercase text-emerald-600 mt-0.5">Marcada por {marca.by}</p>
-                      ) : modoMonitoreo && !hecha ? (
-                        <p className="text-[8px] font-black uppercase text-red-500 mt-0.5">Pendiente</p>
-                      ) : null}
-                    </div>
-                    {(() => {
-                      const esTodas = !t.branch_id || t.branch_id === 'all';
-                      const suc = esTodas ? 'Todas' : (branches.find(b => b.id === t.branch_id)?.name || t.branch_id);
-                      return (
-                        <span className={cn(
-                          "text-[8px] font-black uppercase px-2 py-0.5 rounded shrink-0 flex items-center gap-1",
-                          esTodas ? "text-text-dim bg-bg-accent border border-border-dim" : "text-brand-500 bg-brand-500/10"
-                        )}>
-                          <Users size={9} /> {suc}
-                        </span>
-                      );
-                    })()}
-                    {t.time && (
-                      <span className="text-[9px] font-mono font-black text-text-dim flex items-center gap-1 shrink-0">
-                        <Clock size={11} /> {t.time}
+                  <div key={cat} className="space-y-2">
+                    <div className="flex items-center justify-between border-b border-violet-500/30 pb-1">
+                      <p className="text-[9px] font-black uppercase tracking-widest text-violet-500 flex items-center gap-1.5">
+                        <ListChecks size={12} /> Check-List de {cat}
+                      </p>
+                      <span className={cn("text-[9px] font-mono font-black",
+                        completaCat ? "text-emerald-500" : hechasCat > 0 ? "text-amber-500" : "text-text-dim")}>
+                        {hechasCat}/{lista.length}
                       </span>
-                    )}
+                    </div>
+                    {lista.map(filaDiaria)}
                   </div>
                 );
               })}
@@ -734,6 +835,36 @@ export default function ChecklistView({
                   {t}
                 </button>
               ))}
+            </div>
+
+            {/* Tipo de check-list (categoría): Apertura, Limpieza, Cierre, etc. */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[8px] font-black uppercase text-text-dim tracking-widest mr-1">Check-List:</span>
+              {!agregandoCategoria ? (
+                <>
+                  <select value={nuevaCategoria} onChange={e => setNuevaCategoria(e.target.value)}
+                    className="bg-bg-accent border border-border-dim rounded px-3 py-1.5 text-[10px] font-black uppercase text-text-main outline-none focus:border-brand-500 cursor-pointer">
+                    {categorias.length === 0 && <option value="General">General</option>}
+                    {!categorias.some(c => c.name === 'General') && <option value="General">General</option>}
+                    {categorias.map(c => <option key={c.id} value={c.name}>{c.name}</option>)}
+                  </select>
+                  <button type="button" onClick={() => { setAgregandoCategoria(true); setNombreNuevaCategoria(''); }}
+                    className="px-2.5 py-1.5 rounded text-[9px] font-black uppercase border border-border-dim text-text-dim hover:text-brand-500 hover:border-brand-500/50 transition-all flex items-center gap-1">
+                    <Plus size={11} /> Nuevo tipo
+                  </button>
+                </>
+              ) : (
+                <>
+                  <input type="text" autoFocus value={nombreNuevaCategoria} onChange={e => setNombreNuevaCategoria(e.target.value)}
+                    onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); crearCategoria(); } if (e.key === 'Escape') setAgregandoCategoria(false); }}
+                    placeholder="Ej. Apertura, Limpieza, Cierre…"
+                    className="bg-bg-accent border border-brand-500/50 rounded px-3 py-1.5 text-[10px] font-bold text-text-main outline-none focus:border-brand-500 min-w-[180px]" />
+                  <button type="button" onClick={crearCategoria}
+                    className="px-2.5 py-1.5 rounded text-[9px] font-black uppercase bg-brand-500 text-white hover:bg-brand-600 transition-all">Crear</button>
+                  <button type="button" onClick={() => { setAgregandoCategoria(false); setNombreNuevaCategoria(''); }}
+                    className="px-2 py-1.5 rounded text-text-dim hover:text-red-500 transition-all"><X size={13} /></button>
+                </>
+              )}
             </div>
 
             {/* Turno + días: solo para diarias */}
