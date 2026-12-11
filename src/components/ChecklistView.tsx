@@ -494,6 +494,7 @@ export default function ChecklistView({
       const anon = import.meta.env.VITE_SUPABASE_ANON_KEY;
       const { data: { session } } = await supabase.auth.getSession();
       const token = session?.access_token || anon;
+      const hora = new Date().toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hour12: false });
       await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/notify-checklist`, {
         method: 'POST',
         headers: {
@@ -510,6 +511,7 @@ export default function ChecklistView({
           branch_id: selectedBranchId,
           branch_name: branches.find(b => b.id === selectedBranchId)?.name || selectedBranchId,
           by: currentUserName || '',
+          completed_at: hora,
           tasks: tasks.map(t => t.task),
         }),
       });

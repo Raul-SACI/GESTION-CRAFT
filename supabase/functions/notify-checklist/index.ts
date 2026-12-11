@@ -40,6 +40,7 @@ Deno.serve(async (req) => {
     const branchId = String(body.branch_id ?? "");
     const branchName = String(body.branch_name ?? branchId);
     const by = String(body.by ?? "");
+    const completedAt = String(body.completed_at ?? "");
     const tasks: string[] = Array.isArray(body.tasks) ? body.tasks : [];
     if (!role || !fecha || !branchId) return json({ error: "faltan_datos" }, 400);
 
@@ -85,7 +86,7 @@ Deno.serve(async (req) => {
           <tr><td style="padding:2px 10px 2px 0;color:#888">Rol</td><td><b>${esc(roleLabel)}</b></td></tr>
           ${catTxt ? `<tr><td style="padding:2px 10px 2px 0;color:#888">Check-List</td><td><b>${esc(categoria)}</b></td></tr>` : ""}
           <tr><td style="padding:2px 10px 2px 0;color:#888">Turno</td><td>${esc(turno || "—")}</td></tr>
-          <tr><td style="padding:2px 10px 2px 0;color:#888">Fecha</td><td>${esc(fechaTxt)}</td></tr>
+          <tr><td style="padding:2px 10px 2px 0;color:#888">Fecha</td><td>${esc(fechaTxt)}${completedAt ? ` · ${esc(completedAt)} hs` : ""}</td></tr>
           ${by ? `<tr><td style="padding:2px 10px 2px 0;color:#888">Completado por</td><td>${esc(by)}</td></tr>` : ""}
         </table>
         ${lista}
