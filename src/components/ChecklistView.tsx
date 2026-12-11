@@ -347,6 +347,32 @@ export default function ChecklistView({
     );
   };
 
+  // Avisa al líder por mail cuando el operativo COMPLETA su check-list del turno.
+  // No bloquea la UI ni muestra error si el mail falla (la función deduplica server-side).
+  const notificarChecklistCompleto = async () => {
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/notify-checklist`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${session?.access_token}`,
+          'apikey': import.meta.env.VITE_SUPABASE_ANON_KEY,
+        },
+        body: JSON.stringify({
+          role: miRol,
+          role_label: currentUserRole || miRol,
+          turno: miTurno,
+          fecha,
+          branch_id: selectedBranchId,
+          branch_name: branches.find(b => b.id === selectedBranchId)?.name || selectedBranchId,
+          by: currentUserName || '',
+          tasks: misTareasHoy.map(t => t.task),
+        }),
+      });
+    } catch (e) { console.warn('No se pudo notificar el check-list completo:', e); }
+  };
+
   const toggleMarca = async (taskId: string) => {
     if (isReadOnly) return;
     if (!selectedBranchId) { alert('No hay sucursal seleccionada.'); return; }
@@ -365,6 +391,12 @@ export default function ChecklistView({
       marked_at: new Date().toISOString()
     }, { onConflict: 'task_id,branch_id,date' });
     if (error) { alert('Error al guardar: ' + error.message); return; }
+    // ¿Con esta tilde el operativo completó TODAS sus tareas diarias del turno?
+    // Solo en la vista del propio rol (no cuando un líder monitorea) y en una sucursal concreta.
+    if (nuevoEstado && !modoMonitoreo && selectedBranchId !== 'all' && misTareasHoy.length > 0) {
+      const completo = misTareasHoy.every(t => t.id === taskId ? true : !!marcas[t.id]?.done);
+      if (completo) notificarChecklistCompleto();
+    }
     await cargarMarcas();
   };
 
