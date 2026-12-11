@@ -12,7 +12,7 @@
  */
 import React, { useState, useEffect, useMemo } from 'react';
 import { motion } from 'motion/react';
-import { CheckSquare, Plus, Trash2, Clock, Calendar, ListChecks, Check, X, Users } from 'lucide-react';
+import { CheckSquare, Plus, Trash2, Clock, Calendar, ListChecks, Check, X, Users, Bell } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { supabase } from '../lib/supabase';
 import { Branch } from '../types';
@@ -52,6 +52,7 @@ interface Tarea {
   turno?: 'Mañana' | 'Tarde' | null; // solo diarias
   time: string | null;
   created_by?: string;
+  notify_on_complete?: boolean;   // avisar por mail al líder cuando se completa este check-list
 }
 
 interface RolConfig {
@@ -135,6 +136,7 @@ export default function ChecklistView({
   const [nuevoTurno, setNuevoTurno] = useState<'Mañana' | 'Tarde'>('Mañana');
   const [nuevaHora, setNuevaHora] = useState('');
   const [nuevasSucursales, setNuevasSucursales] = useState<string[]>(['all']); // 'all' = todas, o varias sucursales
+  const [nuevoAvisar, setNuevoAvisar] = useState(false); // avisar al líder por mail al completar este check-list
   const toggleSucursal = (id: string) => {
     if (id === 'all') { setNuevasSucursales(['all']); return; }
     setNuevasSucursales(prev => {
@@ -329,6 +331,11 @@ export default function ChecklistView({
         {t.turno && (
           <span className="text-[8px] font-black uppercase px-2 py-0.5 rounded shrink-0 text-amber-600 bg-amber-500/10 border border-amber-500/30">{t.turno}</span>
         )}
+        {t.notify_on_complete && (
+          <span title="Avisa al líder por mail al completar" className="text-[8px] font-black uppercase px-2 py-0.5 rounded shrink-0 flex items-center gap-1 text-emerald-600 bg-emerald-500/10 border border-emerald-500/30">
+            <Bell size={9} /> Avisa
+          </span>
+        )}
         <span className={cn(
           "text-[8px] font-black uppercase px-2 py-0.5 rounded shrink-0 flex items-center gap-1",
           esTodas ? "text-text-dim bg-bg-accent border border-border-dim" : "text-brand-500 bg-brand-500/10"
@@ -393,7 +400,9 @@ export default function ChecklistView({
     if (error) { alert('Error al guardar: ' + error.message); return; }
     // ¿Con esta tilde el operativo completó TODAS sus tareas diarias del turno?
     // Solo en la vista del propio rol (no cuando un líder monitorea) y en una sucursal concreta.
-    if (nuevoEstado && !modoMonitoreo && selectedBranchId !== 'all' && misTareasHoy.length > 0) {
+    // Solo avisa si ESTE check-list está marcado para avisar (alguna de sus tareas tiene
+    // notify_on_complete). Así no se dispara mail con todos los check-list, solo los elegidos.
+    if (nuevoEstado && !modoMonitoreo && selectedBranchId !== 'all' && misTareasHoy.length > 0 && misTareasHoy.some(t => t.notify_on_complete)) {
       const completo = misTareasHoy.every(t => t.id === taskId ? true : !!marcas[t.id]?.done);
       if (completo) notificarChecklistCompleto();
     }
@@ -420,6 +429,7 @@ export default function ChecklistView({
           task: nuevaTarea.trim(),
           tipo: nuevoTipo,
           time: nuevaHora || null,
+          notify_on_complete: nuevoAvisar,
           created_by: currentUserName || '—',
           created_at: new Date().toISOString(),
         };
@@ -434,7 +444,7 @@ export default function ChecklistView({
     });
     const { error } = await supabase.from('checklist_tasks').insert(filas);
     if (error) { alert('Error al guardar: ' + error.message); return; }
-    setNuevaTarea(''); setNuevaHora('');
+    setNuevaTarea(''); setNuevaHora(''); setNuevoAvisar(false);
     await cargarTareas();
   };
 
@@ -775,6 +785,19 @@ export default function ChecklistView({
                 </button>
               ))}
             </div>
+
+            {/* Avisar por mail al líder cuando se complete este check-list */}
+            <button type="button" onClick={() => setNuevoAvisar(v => !v)}
+              className={cn("w-full flex items-center justify-between gap-2 rounded px-3 py-2 border transition-all text-left",
+                nuevoAvisar ? "bg-emerald-500/10 border-emerald-500/50" : "bg-bg-accent border-border-dim hover:border-emerald-500/40")}>
+              <span className="flex items-center gap-2">
+                <Bell size={13} className={nuevoAvisar ? "text-emerald-600" : "text-text-dim"} />
+                <span className="text-[10px] font-black uppercase tracking-wide text-text-main">Avisar al líder por mail al completar</span>
+              </span>
+              <span className={cn("relative inline-flex h-4 w-7 items-center rounded-full transition-colors", nuevoAvisar ? "bg-emerald-500" : "bg-border-dim")}>
+                <span className={cn("inline-block h-3 w-3 transform rounded-full bg-white transition-transform", nuevoAvisar ? "translate-x-3.5" : "translate-x-0.5")} />
+              </span>
+            </button>
 
             <div className="flex flex-wrap items-center gap-2">
               <input type="time" value={nuevaHora} onChange={e => setNuevaHora(e.target.value)}

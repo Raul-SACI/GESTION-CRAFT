@@ -3,6 +3,10 @@
 -- Correr una vez en Supabase. Idempotente.
 -- ─────────────────────────────────────────────────────────────────────────────
 
+-- 0) Flag por tarea: si está en true, al completar ese check-list se avisa al líder.
+--    Se activa con el toggle "Avisar al líder por mail al completar" en el armador.
+alter table public.checklist_tasks add column if not exists notify_on_complete boolean not null default false;
+
 -- 1) Reglas: a qué mails avisar según el rol que completó el check-list.
 --    operative_role = el rol que completa (tal como llega de la app, ej. 'encargado',
 --    'cajero', 'jefe de cocina'). emails = destinatarios (los líderes). label = texto.
