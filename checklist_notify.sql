@@ -23,17 +23,33 @@ create policy checklist_notify_rules_all on public.checklist_notify_rules for al
 grant all on public.checklist_notify_rules to anon, authenticated;
 
 -- 2) Registro de avisos enviados, para NO mandar dos veces el mismo
---    (sucursal + rol + turno + fecha). La Edge Function inserta aquí.
+--    (sucursal + rol + turno + categoría + fecha). La Edge Function inserta aquí.
+--    categoria = tipo de check-list (Apertura, Limpieza, Cierre…). Así "Apertura"
+--    y "Limpieza" se avisan por separado el mismo día/turno.
 create table if not exists public.checklist_notifications (
   id         bigserial primary key,
   branch_id  text not null,
   role       text not null,
   turno      text not null default '',
+  categoria  text not null default '',
   fecha      date not null,
   to_emails  text[],
   sent_at    timestamptz default now(),
-  unique (branch_id, role, turno, fecha)
+  unique (branch_id, role, turno, categoria, fecha)
 );
+-- Si la tabla ya existía sin categoría, agregarla y rehacer la clave única.
+alter table public.checklist_notifications add column if not exists categoria text not null default '';
+alter table public.checklist_notifications drop constraint if exists checklist_notifications_branch_id_role_turno_fecha_key;
+do $$ begin
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'checklist_notifications_branch_id_role_turno_categoria_fecha_key'
+  ) then
+    alter table public.checklist_notifications
+      add constraint checklist_notifications_branch_id_role_turno_categoria_fecha_key
+      unique (branch_id, role, turno, categoria, fecha);
+  end if;
+end $$;
 alter table public.checklist_notifications enable row level security;
 drop policy if exists checklist_notifications_all on public.checklist_notifications;
 create policy checklist_notifications_all on public.checklist_notifications for all to anon, authenticated using (true) with check (true);
