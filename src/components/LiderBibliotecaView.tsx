@@ -6,13 +6,14 @@
  */
 import { useState, useEffect, type ChangeEvent } from 'react';
 import { motion } from 'motion/react';
-import { Plus, Trash2, Edit2, X, Save, Layers, Loader2, ListChecks, FileText, Download, Upload, AlertTriangle } from 'lucide-react';
+import { Plus, Trash2, Edit2, X, Save, Layers, Loader2, ListChecks, FileText, Download, Upload, AlertTriangle, Bell, Tag } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { cn } from '../lib/utils';
 import { supabase } from '../lib/supabase';
 
 interface Funcion { id: string; role: string; name: string; orden?: number; }
 interface Tarea { id: string; funcion_id: string; role: string; title: string; description: string | null; orden?: number; }
+interface Categoria { id: number; name: string; sort_order: number; active: boolean; notify_on_complete?: boolean; }
 
 const uid = () => `${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
 
@@ -30,6 +31,11 @@ export default function LiderBibliotecaView({
   const [nuevoTitulo, setNuevoTitulo] = useState('');
   const [nuevaDesc, setNuevaDesc] = useState('');
   const [editTarea, setEditTarea] = useState<{ id: string; title: string; description: string } | null>(null);
+
+  // Tipos de check-list (categorías) — lista global, compartida por todos los roles
+  const [categorias, setCategorias] = useState<Categoria[]>([]);
+  const [nuevaCat, setNuevaCat] = useState('');
+  const [editCat, setEditCat] = useState<{ id: number; name: string } | null>(null);
 
   // Importación desde Excel
   const [importFileName, setImportFileName] = useState('');
@@ -49,6 +55,62 @@ export default function LiderBibliotecaView({
     setLoading(false);
   };
   useEffect(() => { if (role) cargar(); }, [role]);
+
+  // ─── Tipos de check-list (categorías, global) ───
+  const cargarCategorias = async () => {
+    try {
+      const { data } = await supabase.from('checklist_categorias').select('*').order('sort_order');
+      setCategorias((data as Categoria[]) || []);
+    } catch { setCategorias([]); }
+  };
+  useEffect(() => { cargarCategorias(); }, []);
+
+  const agregarCategoria = async () => {
+    if (isReadOnly) return;
+    const name = nuevaCat.trim();
+    if (!name) return;
+    if (categorias.some(c => c.name.toLowerCase() === name.toLowerCase())) {
+      alert('Ya existe un tipo de check-list con ese nombre.'); return;
+    }
+    const maxOrder = categorias.reduce((m, c) => Math.max(m, c.sort_order), 0);
+    const { error } = await supabase.from('checklist_categorias').insert({ name, sort_order: maxOrder + 1, active: true });
+    if (error) { alert('Error al crear el tipo: ' + error.message); return; }
+    setNuevaCat('');
+    await cargarCategorias();
+  };
+
+  const guardarNombreCategoria = async () => {
+    if (!editCat) return;
+    const name = editCat.name.trim();
+    if (!name) return;
+    const { error } = await supabase.from('checklist_categorias').update({ name }).eq('id', editCat.id);
+    if (error) { alert('Error: ' + error.message); return; }
+    setEditCat(null);
+    await cargarCategorias();
+  };
+
+  const toggleAvisaCategoria = async (c: Categoria) => {
+    if (isReadOnly) return;
+    const { error } = await supabase.from('checklist_categorias').update({ notify_on_complete: !c.notify_on_complete }).eq('id', c.id);
+    if (error) { alert('Error al guardar el aviso: ' + error.message); return; }
+    await cargarCategorias();
+  };
+
+  const toggleActivaCategoria = async (c: Categoria) => {
+    if (isReadOnly) return;
+    const { error } = await supabase.from('checklist_categorias').update({ active: !c.active }).eq('id', c.id);
+    if (error) { alert('Error: ' + error.message); return; }
+    await cargarCategorias();
+  };
+
+  const borrarCategoria = async (c: Categoria) => {
+    if (isReadOnly) return;
+    if (c.name === 'General') { alert('El tipo "General" no se puede eliminar (es el tipo por defecto).'); return; }
+    if (!window.confirm(`¿Eliminar el tipo "${c.name}"?\nLas tareas que ya lo usan quedan con ese nombre, pero no aparecerá más en la lista.`)) return;
+    const { error } = await supabase.from('checklist_categorias').delete().eq('id', c.id);
+    if (error) { alert('Error al eliminar: ' + error.message); return; }
+    await cargarCategorias();
+  };
 
   const agregarFuncion = async () => {
     if (isReadOnly) return;
@@ -230,6 +292,88 @@ export default function LiderBibliotecaView({
               {roleLabel ? `${roleLabel} · ` : ''}Definí las funciones, sus tareas y cómo se hacen. Después se asignan a los días.
             </p>
           </div>
+        </div>
+      </div>
+
+      {/* Tipos de check-list (categorías) — editables y se pueden agregar más */}
+      <div className="bg-bg-sidebar border border-border-dim rounded-lg p-4 space-y-3">
+        <div className="flex items-center gap-2 flex-wrap">
+          <Tag size={15} className="text-violet-500" />
+          <h3 className="text-[11px] font-black uppercase tracking-widest text-text-main">Tipos de check-list</h3>
+          <span className="text-[8px] font-bold uppercase text-text-dim tracking-wide">(Apertura, Limpieza, Cierre… · el aviso dispara mail al líder al completarse)</span>
+        </div>
+
+        {/* Alta de tipo */}
+        {!isReadOnly && (
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              value={nuevaCat}
+              onChange={e => setNuevaCat(e.target.value)}
+              onKeyDown={e => { if (e.key === 'Enter') agregarCategoria(); }}
+              placeholder="Nuevo tipo de check-list (ej. Recepción de mercadería)"
+              className="flex-1 min-w-[220px] bg-bg-accent border border-border-dim rounded px-3 py-2 text-[11px] font-bold text-text-main outline-none focus:border-brand-500"
+            />
+            <button onClick={agregarCategoria} disabled={!nuevaCat.trim()}
+              className="flex items-center gap-1.5 bg-brand-500 hover:bg-brand-600 text-white px-4 py-2 rounded text-[9px] font-black uppercase tracking-widest transition-all disabled:opacity-40">
+              <Plus size={13} /> Agregar tipo
+            </button>
+          </div>
+        )}
+
+        {/* Listado de tipos */}
+        <div className="space-y-1.5">
+          {categorias.length === 0 && (
+            <p className="text-[9px] font-bold uppercase text-text-dim opacity-60 py-1">No hay tipos cargados.</p>
+          )}
+          {categorias.map(c => (
+            <div key={c.id} className={cn("flex items-center gap-2 bg-bg-card border rounded px-3 py-2",
+              c.active ? "border-border-dim" : "border-border-dim/50 opacity-60")}>
+              {editCat?.id === c.id ? (
+                <>
+                  <input
+                    type="text"
+                    value={editCat.name}
+                    onChange={e => setEditCat({ ...editCat, name: e.target.value })}
+                    onKeyDown={e => { if (e.key === 'Enter') guardarNombreCategoria(); if (e.key === 'Escape') setEditCat(null); }}
+                    autoFocus
+                    className="flex-1 bg-bg-accent border border-brand-500 rounded px-2 py-1 text-[11px] font-black uppercase text-text-main outline-none"
+                  />
+                  <button onClick={guardarNombreCategoria} className="text-emerald-500 hover:text-emerald-400"><Save size={14} /></button>
+                  <button onClick={() => setEditCat(null)} className="text-text-dim hover:text-text-main"><X size={14} /></button>
+                </>
+              ) : (
+                <>
+                  <span className="text-violet-500 shrink-0">●</span>
+                  <span className="flex-1 text-[11px] font-black uppercase text-text-main truncate">
+                    Check-List de {c.name}
+                    {!c.active && <span className="ml-2 text-[8px] text-text-dim">(inactivo)</span>}
+                  </span>
+                  {/* Avisa por mail */}
+                  {!isReadOnly && (
+                    <button type="button" onClick={() => toggleAvisaCategoria(c)} className="flex items-center gap-1.5 shrink-0" title="Avisar al líder por mail al completar este check-list">
+                      <Bell size={11} className={c.notify_on_complete ? "text-emerald-600" : "text-text-dim"} />
+                      <span className={cn("text-[8px] font-black uppercase", c.notify_on_complete ? "text-emerald-600" : "text-text-dim")}>
+                        {c.notify_on_complete ? 'Avisa' : 'No avisa'}
+                      </span>
+                      <span className={cn("relative inline-flex h-4 w-7 items-center rounded-full transition-colors", c.notify_on_complete ? "bg-emerald-500" : "bg-border-dim")}>
+                        <span className={cn("inline-block h-3 w-3 transform rounded-full bg-white transition-transform", c.notify_on_complete ? "translate-x-3.5" : "translate-x-0.5")} />
+                      </span>
+                    </button>
+                  )}
+                  {!isReadOnly && (
+                    <div className="flex items-center gap-2 shrink-0 ml-1 pl-2 border-l border-border-dim">
+                      <button onClick={() => setEditCat({ id: c.id, name: c.name })} className="text-text-dim hover:text-brand-500" title="Renombrar"><Edit2 size={13} /></button>
+                      <button onClick={() => toggleActivaCategoria(c)} className="text-text-dim hover:text-amber-500 text-[8px] font-black uppercase" title={c.active ? 'Desactivar' : 'Activar'}>
+                        {c.active ? 'ON' : 'OFF'}
+                      </button>
+                      <button onClick={() => borrarCategoria(c)} className="text-text-dim hover:text-red-500" title="Eliminar"><Trash2 size={13} /></button>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          ))}
         </div>
       </div>
 
