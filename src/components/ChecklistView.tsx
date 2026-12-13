@@ -210,10 +210,26 @@ export default function ChecklistView({
   const cargarTareas = async () => {
     setLoading(true);
     try {
-      // limit alto: por defecto PostgREST corta en 1000 filas y con muchos check-list
-      // (roles × preguntas × días) se superaría, ocultando tareas en silencio.
-      const { data } = await supabase.from('checklist_tasks').select('*').order('time').limit(20000);
-      setTareas((data as Tarea[]) || []);
+      // Paginar: el servidor (PostgREST max-rows) corta la respuesta aunque el
+      // cliente pida más, ocultando filas en silencio (p. ej. las de turno tarde).
+      // Traemos de a 1000 por rango hasta que no venga nada más.
+      const pageSize = 1000;
+      let from = 0;
+      let all: Tarea[] = [];
+      // orden estable por id para que la paginación no repita ni saltee filas
+      for (let guard = 0; guard < 200; guard++) {
+        const { data, error } = await supabase
+          .from('checklist_tasks')
+          .select('*')
+          .order('id')
+          .range(from, from + pageSize - 1);
+        if (error) break;
+        const chunk = (data as Tarea[]) || [];
+        all = all.concat(chunk);
+        if (chunk.length === 0) break; // no hay más filas
+        from += chunk.length;          // avanzar por lo realmente recibido
+      }
+      setTareas(all);
     } catch { setTareas([]); }
     setLoading(false);
   };
