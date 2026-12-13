@@ -233,6 +233,27 @@ const ApiKeySplash = () => (
   </div>
 );
 
+// Relojito en vivo (fecha + hora) usando el reloj del dispositivo.
+// Es exactamente la hora que usa la app para calcular los vencimientos del check-list.
+function RelojFechaHora() {
+  const [ahora, setAhora] = useState(new Date());
+  useEffect(() => {
+    const id = setInterval(() => setAhora(new Date()), 1000);
+    return () => clearInterval(id);
+  }, []);
+  const fecha = ahora.toLocaleDateString('es-AR', { weekday: 'short', day: '2-digit', month: '2-digit', year: 'numeric' });
+  const hora = ahora.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+  return (
+    <div className="flex items-center gap-1.5 text-text-dim" title="Hora del dispositivo (la que usa la app para los vencimientos)">
+      <Clock size={13} className="text-brand-500 shrink-0" />
+      <div className="leading-tight text-right">
+        <div className="text-[11px] font-mono font-black text-text-main tabular-nums">{hora}</div>
+        <div className="text-[8px] font-bold uppercase tracking-wide">{fecha}</div>
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
   if (!hasValidKey) {
     return <ApiKeySplash />;
@@ -1565,8 +1586,8 @@ function AppContent() {
             )}
           </div>
 
-          <div className="flex items-center gap-4">
-            <button 
+          <div className="flex flex-col items-end gap-1.5">
+            <button
               onClick={() => setIsDarkMode(!isDarkMode)}
               className="p-2 hover:bg-bg-accent rounded text-text-dim hover:text-brand-500 transition-all flex items-center gap-2"
               title={isDarkMode ? "Cambiar a Modo Claro" : "Cambiar a Modo Oscuro"}
@@ -1574,6 +1595,7 @@ function AppContent() {
               {isDarkMode ? <Sun size={18} /> : <Moon size={18} />}
               <span className="text-[10px] font-bold uppercase hidden sm:inline">{isDarkMode ? 'Claro' : 'Oscuro'}</span>
             </button>
+            <RelojFechaHora />
           </div>
         </header>
 
