@@ -412,7 +412,12 @@ export default function ChecklistView({
       if (!preguntas.has(task)) preguntas.set(task, new Set());
       if (t.turno) preguntas.get(task)!.add(t.turno);
     });
-    const orderCat = (name: string) => categorias.find(c => c.name === name)?.sort_order ?? 999;
+    // Orden y nombre "lindo" del tipo, tolerante a mayúsculas (las tareas pueden
+    // tener la categoría en minúscula aunque en la tabla esté capitalizada).
+    const catByLower = new Map(categorias.map(c => [c.name.toLowerCase(), c]));
+    const orderCat = (name: string) => catByLower.get(name.toLowerCase())?.sort_order ?? 999;
+    const nombreTipo = (name: string) => catByLower.get(name.toLowerCase())?.name
+      || (name ? name.charAt(0).toUpperCase() + name.slice(1) : name);
     return Array.from(byTipo.keys())
       .sort((a, b) => orderCat(a) - orderCat(b) || a.localeCompare(b))
       .map(tipo => {
@@ -426,7 +431,7 @@ export default function ChecklistView({
               .sort((a, b) => a.task.localeCompare(b.task)),
           }));
         const totalPreg = roles.reduce((m, r) => m + r.preguntas.length, 0);
-        return { tipo, roles, totalPreg };
+        return { tipo, label: nombreTipo(tipo), roles, totalPreg };
       });
   }, [tareas, categorias, rolesDisponibles]);
 
@@ -900,11 +905,11 @@ export default function ChecklistView({
             </div>
           )}
 
-          {creados.map(({ tipo, roles, totalPreg }) => (
+          {creados.map(({ tipo, label, roles, totalPreg }) => (
             <div key={tipo} className="bg-bg-sidebar border border-border-dim rounded-lg p-4 space-y-3">
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-violet-500">●</span>
-                <h3 className="text-[12px] font-black uppercase tracking-widest text-text-main">Check-List de {tipo}</h3>
+                <h3 className="text-[12px] font-black uppercase tracking-widest text-text-main">Check-List de {label}</h3>
                 <span className="text-[8px] font-black uppercase text-text-dim">{roles.length} rol(es) · {totalPreg} preguntas</span>
               </div>
 
