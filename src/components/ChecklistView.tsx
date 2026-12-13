@@ -12,7 +12,7 @@
  */
 import React, { useState, useEffect, useMemo } from 'react';
 import { motion } from 'motion/react';
-import { CheckSquare, Plus, Trash2, Clock, Calendar, ListChecks, Check, X, Users, Bell, ChevronRight } from 'lucide-react';
+import { CheckSquare, Plus, Trash2, Clock, Calendar, ListChecks, Check, X, Users, Bell, ChevronRight, Search } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { supabase } from '../lib/supabase';
 import { Branch } from '../types';
@@ -136,7 +136,6 @@ export default function ChecklistView({
   }, [fecha]);
 
   // --- Formulario de alta ---
-  const [nuevaTarea, setNuevaTarea] = useState('');
   const [nuevosDias, setNuevosDias] = useState<number[]>([1]); // varios días de la semana
   const toggleDia = (id: number) => setNuevosDias(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
   const [nuevoTipo, setNuevoTipo] = useState<'diaria' | 'semanal' | 'mensual'>('diaria');
@@ -144,8 +143,15 @@ export default function ChecklistView({
   const [nuevaHora, setNuevaHora] = useState('');
   const [nuevasSucursales, setNuevasSucursales] = useState<string[]>(['all']); // 'all' = todas, o varias sucursales
   const [nuevaCategoria, setNuevaCategoria] = useState('General'); // tipo de check-list (Apertura, Limpieza, Cierre…)
-  const [agregandoCategoria, setAgregandoCategoria] = useState(false);
-  const [nombreNuevaCategoria, setNombreNuevaCategoria] = useState('');
+  // Banco de preguntas (repositorio): se eligen al armar, no se escriben a mano.
+  const [biblioteca, setBiblioteca] = useState<{ id: number; categoria: string; task: string; orden: number }[]>([]);
+  const [preguntasSel, setPreguntasSel] = useState<Set<number>>(new Set());
+  const [busquedaPreg, setBusquedaPreg] = useState('');
+  const togglePregunta = (id: number) => setPreguntasSel(prev => {
+    const next = new Set(prev);
+    next.has(id) ? next.delete(id) : next.add(id);
+    return next;
+  });
   const toggleSucursal = (id: string) => {
     if (id === 'all') { setNuevasSucursales(['all']); return; }
     setNuevasSucursales(prev => {
@@ -181,27 +187,6 @@ export default function ChecklistView({
     } catch { setCategorias([]); }
   };
 
-  // Crea una categoría nueva (tipo de check-list) y la deja seleccionada
-  const crearCategoria = async () => {
-    const name = nombreNuevaCategoria.trim();
-    if (!name) return;
-    // Si ya existe (ignorando mayúsculas), solo seleccionarla
-    const existente = categorias.find(c => c.name.toLowerCase() === name.toLowerCase());
-    if (existente) {
-      setNuevaCategoria(existente.name);
-      setAgregandoCategoria(false); setNombreNuevaCategoria('');
-      return;
-    }
-    const maxOrder = categorias.reduce((m, c) => Math.max(m, c.sort_order), 0);
-    const { error } = await supabase
-      .from('checklist_categorias')
-      .insert({ name, sort_order: maxOrder + 1, active: true });
-    if (error) { alert('Error al crear la categoría: ' + error.message); return; }
-    setNuevaCategoria(name);
-    setAgregandoCategoria(false); setNombreNuevaCategoria('');
-    await cargarCategorias();
-  };
-
   // Enciende/apaga el aviso al líder para TODO un tipo de check-list (categoría)
   const toggleCategoriaAvisa = async (cat: Categoria) => {
     const { error } = await supabase
@@ -210,6 +195,14 @@ export default function ChecklistView({
       .eq('id', cat.id);
     if (error) { alert('Error al guardar el aviso: ' + error.message); return; }
     await cargarCategorias();
+  };
+
+  // Carga el banco de preguntas (repositorio compartido, filtrado al asignar)
+  const cargarBiblioteca = async () => {
+    try {
+      const { data } = await supabase.from('checklist_biblioteca').select('*').order('categoria').order('orden').limit(20000);
+      setBiblioteca((data as { id: number; categoria: string; task: string; orden: number }[]) || []);
+    } catch { setBiblioteca([]); }
   };
 
   const cargarTareas = async () => {
@@ -256,7 +249,7 @@ export default function ChecklistView({
     } catch { setMarcasMes([]); }
   };
 
-  useEffect(() => { cargarTareas(); cargarRoles(); cargarCategorias(); }, []);
+  useEffect(() => { cargarTareas(); cargarRoles(); cargarCategorias(); cargarBiblioteca(); }, []);
   useEffect(() => { cargarMarcas(); cargarMarcasMes(); }, [fecha, branchMarcas]);
 
   // Roles que tienen al menos una tarea creada (para que el líder elija a quién monitorear).
@@ -558,8 +551,10 @@ export default function ChecklistView({
 
   const agregarTarea = async () => {
     if (!puedeArmar) return;
-    if (rolesDestino.length === 0) { alert('Elegí al menos un rol para el que armás la tarea.'); return; }
-    if (!nuevaTarea.trim()) { alert('Escribí la tarea.'); return; }
+    if (rolesDestino.length === 0) { alert('Elegí al menos un rol para el que armás el check-list.'); return; }
+    // Preguntas elegidas del banco (sólo las del tipo de check-list seleccionado)
+    const elegidas = biblioteca.filter(p => preguntasSel.has(p.id) && p.categoria === nuevaCategoria);
+    if (elegidas.length === 0) { alert('Elegí al menos una pregunta del banco. Para cargar preguntas nuevas, usá la pestaña Biblioteca.'); return; }
     if (nuevoTipo === 'diaria' && nuevosDias.length === 0) { alert('Elegí al menos un día de la semana.'); return; }
     // Sucursales destino: 'all' (o vacío) = una sola fila para todas; si no, una por cada sucursal
     const sucursalesDestino: (string | null)[] = (nuevasSucursales.includes('all') || nuevasSucursales.length === 0)
@@ -567,32 +562,51 @@ export default function ChecklistView({
       : nuevasSucursales;
     const filas: any[] = [];
     let seq = 0;
-    // La misma tarea se crea para cada rol × cada sucursal seleccionados
-    rolesDestino.forEach(roleId => {
-      sucursalesDestino.forEach(branchId => {
-        const base = {
-          role: roleId,
-          branch_id: branchId,
-          task: nuevaTarea.trim(),
-          tipo: nuevoTipo,
-          time: nuevaHora || null,
-          categoria: nuevaCategoria || 'General',
-          created_by: currentUserName || '—',
-          created_at: new Date().toISOString(),
-        };
-        if (nuevoTipo === 'diaria') {
-          nuevosDias.forEach(wd => {
-            filas.push({ id: `${Date.now()}${seq++}${Math.random().toString(36).slice(2, 6)}`, ...base, weekday: wd, turno: nuevoTurno });
-          });
-        } else {
-          filas.push({ id: `${Date.now()}${seq++}${Math.random().toString(36).slice(2, 6)}`, ...base, weekday: null, turno: null });
-        }
+    let omitidas = 0;
+    // Cada pregunta elegida se asigna a cada rol × cada sucursal seleccionados
+    elegidas.forEach(preg => {
+      const taskText = preg.task.trim();
+      rolesDestino.forEach(roleId => {
+        sucursalesDestino.forEach(branchId => {
+          const base = {
+            role: roleId,
+            branch_id: branchId,
+            task: taskText,
+            tipo: nuevoTipo,
+            time: nuevaHora || null,
+            categoria: nuevaCategoria || 'General',
+            created_by: currentUserName || '—',
+            created_at: new Date().toISOString(),
+          };
+          // Evitar duplicados: misma pregunta ya asignada a ese rol/categoría/sucursal/tipo
+          const yaExiste = (wd: number | null, tu: string | null) => tareas.some(t =>
+            t.role === roleId &&
+            (t.branch_id ?? null) === branchId &&
+            (t.categoria || 'General') === (nuevaCategoria || 'General') &&
+            t.task.trim().toLowerCase() === taskText.toLowerCase() &&
+            (t.tipo || (t.weekday != null ? 'diaria' : 'semanal')) === nuevoTipo &&
+            (nuevoTipo !== 'diaria' || ((t.weekday ?? null) === wd && (t.turno ?? null) === tu)));
+          if (nuevoTipo === 'diaria') {
+            nuevosDias.forEach(wd => {
+              if (yaExiste(wd, nuevoTurno)) { omitidas++; return; }
+              filas.push({ id: `${Date.now()}${seq++}${Math.random().toString(36).slice(2, 6)}`, ...base, weekday: wd, turno: nuevoTurno });
+            });
+          } else {
+            if (yaExiste(null, null)) { omitidas++; return; }
+            filas.push({ id: `${Date.now()}${seq++}${Math.random().toString(36).slice(2, 6)}`, ...base, weekday: null, turno: null });
+          }
+        });
       });
     });
+    if (filas.length === 0) {
+      alert('Esas preguntas ya estaban asignadas con esa configuración. No se agregó nada.');
+      return;
+    }
     const { error } = await supabase.from('checklist_tasks').insert(filas);
     if (error) { alert('Error al guardar: ' + error.message); return; }
-    setNuevaTarea(''); setNuevaHora('');
+    setPreguntasSel(new Set()); setBusquedaPreg(''); setNuevaHora('');
     await cargarTareas();
+    if (omitidas > 0) alert(`Listo. Se asignaron ${filas.length} tarea(s). Se omitieron ${omitidas} que ya existían.`);
   };
 
   const borrarTarea = async (id: string) => {
@@ -879,11 +893,76 @@ export default function ChecklistView({
           {/* Alta */}
           <div className="bg-bg-sidebar border border-border-dim rounded-lg p-5 space-y-3">
             <h3 className="text-[10px] font-black uppercase tracking-widest text-brand-500 flex items-center gap-2">
-              <Plus size={14} /> Nueva tarea para {rolesDestinoLabel}
+              <Plus size={14} /> Asignar preguntas a {rolesDestinoLabel}
             </h3>
-            <input type="text" value={nuevaTarea} onChange={e => setNuevaTarea(e.target.value)}
-              placeholder="Tarea a realizar (ej. Controlar temperatura de heladeras)"
-              className="w-full bg-bg-accent border border-border-dim rounded px-3 py-2 text-[11px] font-bold text-text-main outline-none focus:border-brand-500" />
+
+            {/* Paso 1: elegir el tipo de check-list (filtra el banco de preguntas) */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[8px] font-black uppercase text-text-dim tracking-widest mr-1">Check-List:</span>
+              <select value={nuevaCategoria} onChange={e => { setNuevaCategoria(e.target.value); setPreguntasSel(new Set()); }}
+                className="bg-bg-accent border border-border-dim rounded px-3 py-1.5 text-[10px] font-black uppercase text-text-main outline-none focus:border-brand-500 cursor-pointer">
+                {categorias.length === 0 && <option value="General">General</option>}
+                {!categorias.some(c => c.name === 'General') && <option value="General">General</option>}
+                {categorias.map(c => <option key={c.id} value={c.name}>{c.name}</option>)}
+              </select>
+              <span className="text-[8px] font-bold uppercase text-text-dim">Las preguntas nuevas se cargan en la pestaña Biblioteca.</span>
+            </div>
+
+            {/* Paso 2: elegir las preguntas del banco (filtradas por tipo) */}
+            {(() => {
+              const delTipo = biblioteca.filter(p => p.categoria === nuevaCategoria);
+              const q = busquedaPreg.trim().toLowerCase();
+              const visibles = q ? delTipo.filter(p => p.task.toLowerCase().includes(q)) : delTipo;
+              return (
+                <div className="space-y-2">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <div className="relative flex-1 min-w-[220px]">
+                      <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-text-dim" />
+                      <input type="text" value={busquedaPreg} onChange={e => setBusquedaPreg(e.target.value)}
+                        placeholder="Buscar pregunta…"
+                        className="w-full bg-bg-accent border border-border-dim rounded pl-8 pr-3 py-2 text-[11px] font-bold text-text-main outline-none focus:border-brand-500" />
+                    </div>
+                    <span className="text-[8px] font-black uppercase text-text-dim">{preguntasSel.size} elegida(s) · {delTipo.length} en el banco</span>
+                    {visibles.length > 0 && (
+                      <button type="button"
+                        onClick={() => setPreguntasSel(prev => {
+                          const next = new Set(prev);
+                          const allSel = visibles.every(p => next.has(p.id));
+                          visibles.forEach(p => allSel ? next.delete(p.id) : next.add(p.id));
+                          return next;
+                        })}
+                        className="px-2.5 py-1 rounded text-[8px] font-black uppercase border border-border-dim text-text-dim hover:text-brand-500 hover:border-brand-500/50 transition-all">
+                        {visibles.every(p => preguntasSel.has(p.id)) ? 'Ninguna' : 'Todas'}
+                      </button>
+                    )}
+                  </div>
+                  <div className="max-h-64 overflow-y-auto space-y-1 border border-border-dim rounded p-2 bg-bg-accent/40">
+                    {delTipo.length === 0 && (
+                      <p className="text-[9px] font-bold uppercase text-text-dim opacity-70 py-2 px-1">
+                        No hay preguntas cargadas para este tipo. Cargalas en la pestaña Biblioteca.
+                      </p>
+                    )}
+                    {delTipo.length > 0 && visibles.length === 0 && (
+                      <p className="text-[9px] font-bold uppercase text-text-dim opacity-70 py-2 px-1">Sin resultados para «{busquedaPreg}».</p>
+                    )}
+                    {visibles.map(p => {
+                      const sel = preguntasSel.has(p.id);
+                      return (
+                        <button key={p.id} type="button" onClick={() => togglePregunta(p.id)}
+                          className={cn("w-full flex items-center gap-2 text-left rounded px-2.5 py-1.5 border transition-all",
+                            sel ? "bg-brand-500/10 border-brand-500/40" : "bg-bg-card border-border-dim hover:border-brand-500/30")}>
+                          <span className={cn("shrink-0 w-4 h-4 rounded border flex items-center justify-center",
+                            sel ? "bg-brand-500 border-brand-500" : "border-border-dim")}>
+                            {sel && <Check size={11} className="text-white" />}
+                          </span>
+                          <span className="flex-1 text-[11px] font-bold text-text-main">{p.task}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* Tipo de tarea */}
             <div className="flex flex-wrap items-center gap-1.5">
@@ -895,36 +974,6 @@ export default function ChecklistView({
                   {t}
                 </button>
               ))}
-            </div>
-
-            {/* Tipo de check-list (categoría): Apertura, Limpieza, Cierre, etc. */}
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[8px] font-black uppercase text-text-dim tracking-widest mr-1">Check-List:</span>
-              {!agregandoCategoria ? (
-                <>
-                  <select value={nuevaCategoria} onChange={e => setNuevaCategoria(e.target.value)}
-                    className="bg-bg-accent border border-border-dim rounded px-3 py-1.5 text-[10px] font-black uppercase text-text-main outline-none focus:border-brand-500 cursor-pointer">
-                    {categorias.length === 0 && <option value="General">General</option>}
-                    {!categorias.some(c => c.name === 'General') && <option value="General">General</option>}
-                    {categorias.map(c => <option key={c.id} value={c.name}>{c.name}</option>)}
-                  </select>
-                  <button type="button" onClick={() => { setAgregandoCategoria(true); setNombreNuevaCategoria(''); }}
-                    className="px-2.5 py-1.5 rounded text-[9px] font-black uppercase border border-border-dim text-text-dim hover:text-brand-500 hover:border-brand-500/50 transition-all flex items-center gap-1">
-                    <Plus size={11} /> Nuevo tipo
-                  </button>
-                </>
-              ) : (
-                <>
-                  <input type="text" autoFocus value={nombreNuevaCategoria} onChange={e => setNombreNuevaCategoria(e.target.value)}
-                    onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); crearCategoria(); } if (e.key === 'Escape') setAgregandoCategoria(false); }}
-                    placeholder="Ej. Apertura, Limpieza, Cierre…"
-                    className="bg-bg-accent border border-brand-500/50 rounded px-3 py-1.5 text-[10px] font-bold text-text-main outline-none focus:border-brand-500 min-w-[180px]" />
-                  <button type="button" onClick={crearCategoria}
-                    className="px-2.5 py-1.5 rounded text-[9px] font-black uppercase bg-brand-500 text-white hover:bg-brand-600 transition-all">Crear</button>
-                  <button type="button" onClick={() => { setAgregandoCategoria(false); setNombreNuevaCategoria(''); }}
-                    className="px-2 py-1.5 rounded text-text-dim hover:text-red-500 transition-all"><X size={13} /></button>
-                </>
-              )}
             </div>
 
             {/* Turno + días: solo para diarias */}
@@ -980,9 +1029,9 @@ export default function ChecklistView({
             <div className="flex flex-wrap items-center gap-2">
               <input type="time" value={nuevaHora} onChange={e => setNuevaHora(e.target.value)}
                 className="w-28 bg-bg-accent border border-border-dim rounded px-3 py-2 text-[10px] font-mono font-bold text-text-main outline-none focus:border-brand-500" />
-              <button onClick={agregarTarea}
-                className="flex-1 min-w-[120px] bg-brand-500 hover:bg-brand-600 text-white rounded px-3 py-2 text-[9px] font-black uppercase transition-all">
-                Agregar
+              <button onClick={agregarTarea} disabled={preguntasSel.size === 0}
+                className="flex-1 min-w-[120px] bg-brand-500 hover:bg-brand-600 text-white rounded px-3 py-2 text-[9px] font-black uppercase transition-all disabled:opacity-40">
+                Asignar {preguntasSel.size > 0 ? `(${preguntasSel.size})` : ''}
               </button>
             </div>
             <p className="text-[8px] font-bold uppercase text-text-dim opacity-70">
