@@ -88,7 +88,9 @@ export default function ChecklistView({
   const modoMonitoreo = scope === 'sucursal' && esLider;
 
   // Los líderes abren en "Mi Semana" (su tablero); los roles operativos en "Mi Check-List".
-  const [activeTab, setActiveTab] = useState<'mias' | 'armar' | 'biblioteca' | 'semana'>(scope === 'lideres' ? 'semana' : 'mias');
+  const [activeTab, setActiveTab] = useState<'mias' | 'armar' | 'biblioteca' | 'semana' | 'creados'>(scope === 'lideres' ? 'semana' : 'mias');
+  const [creadosAbierto, setCreadosAbierto] = useState<Set<string>>(new Set());
+  const toggleCreado = (k: string) => setCreadosAbierto(prev => { const n = new Set(prev); n.has(k) ? n.delete(k) : n.add(k); return n; });
   const [monitorRol, setMonitorRol] = useState<string>('');
   const [monitorBranch, setMonitorBranch] = useState<string>('');
   const [tareas, setTareas] = useState<Tarea[]>([]);
@@ -393,6 +395,48 @@ export default function ChecklistView({
     .sort((a, b) => (a.weekday ?? 99) - (b.weekday ?? 99) || String(a.time || '').localeCompare(String(b.time || '')));
 
   const nombreRol = (roleId: string) => rolesDisponibles.find(r => r.id === roleId)?.name || roleId;
+
+  // Check-Lists ya creados (armados), agrupados por TIPO y por ROL.
+  // Se consolidan las preguntas distintas (sin repetir por día/sucursal), con sus turnos.
+  const creados = useMemo(() => {
+    const byTipo = new Map<string, Map<string, Map<string, Set<string>>>>(); // tipo -> rol -> pregunta -> turnos
+    tareas.forEach(t => {
+      const tipo = t.categoria || 'General';
+      const role = t.role || '—';
+      const task = (t.task || '').trim();
+      if (!task) return;
+      if (!byTipo.has(tipo)) byTipo.set(tipo, new Map());
+      const roles = byTipo.get(tipo)!;
+      if (!roles.has(role)) roles.set(role, new Map());
+      const preguntas = roles.get(role)!;
+      if (!preguntas.has(task)) preguntas.set(task, new Set());
+      if (t.turno) preguntas.get(task)!.add(t.turno);
+    });
+    const orderCat = (name: string) => categorias.find(c => c.name === name)?.sort_order ?? 999;
+    return Array.from(byTipo.keys())
+      .sort((a, b) => orderCat(a) - orderCat(b) || a.localeCompare(b))
+      .map(tipo => {
+        const rolesMap = byTipo.get(tipo)!;
+        const roles = Array.from(rolesMap.keys())
+          .sort((a, b) => nombreRol(a).localeCompare(nombreRol(b)))
+          .map(role => ({
+            role,
+            preguntas: Array.from(rolesMap.get(role)!.entries())
+              .map(([task, turnos]) => ({ task, turnos: Array.from(turnos).sort() }))
+              .sort((a, b) => a.task.localeCompare(b.task)),
+          }));
+        const totalPreg = roles.reduce((m, r) => m + r.preguntas.length, 0);
+        return { tipo, roles, totalPreg };
+      });
+  }, [tareas, categorias, rolesDisponibles]);
+
+  // Borra TODO un check-list (tipo) para un rol: todas las filas (días/turnos/sucursales).
+  const borrarGrupo = async (tipo: string, role: string) => {
+    if (!window.confirm(`¿Eliminar TODO el check-list de "${tipo}" para ${nombreRol(role)}?\nSe borran todas las preguntas de ese tipo para ese rol.`)) return;
+    const { error } = await supabase.from('checklist_tasks').delete().eq('role', role).eq('categoria', tipo);
+    if (error) { alert('Error al eliminar: ' + error.message); return; }
+    await cargarTareas();
+  };
   const rolesDestinoLabel = useMemo(() =>
     rolesDestino.map(nombreRol).join(', ') || '—',
     [rolesDisponibles, rolesDestino]);
@@ -649,6 +693,11 @@ export default function ChecklistView({
                   activeTab === 'biblioteca' ? "bg-brand-500 text-white" : "text-text-dim hover:text-text-main")}>
                 Biblioteca
               </button>
+              <button onClick={() => setActiveTab('creados')}
+                className={cn("px-4 py-2 rounded text-[9px] font-black uppercase tracking-widest transition-all",
+                  activeTab === 'creados' ? "bg-brand-500 text-white" : "text-text-dim hover:text-text-main")}>
+                Creados
+              </button>
               <button onClick={() => setActiveTab('armar')}
                 className={cn("px-4 py-2 rounded text-[9px] font-black uppercase tracking-widest transition-all",
                   activeTab === 'armar' ? "bg-brand-500 text-white" : "text-text-dim hover:text-text-main")}>
@@ -834,6 +883,75 @@ export default function ChecklistView({
       {/* ─── BIBLIOTECA (Funciones → Tareas → Descripción) ─── */}
       {activeTab === 'biblioteca' && puedeArmar && (
         <LiderBibliotecaView role={miRol} roleLabel={currentUserRole} isReadOnly={isReadOnly} />
+      )}
+
+      {/* ─── CHECK-LISTS CREADOS (vista de lo armado, por tipo y por rol) ─── */}
+      {activeTab === 'creados' && puedeArmar && (
+        <div className="space-y-4">
+          <div className="bg-bg-card border border-border-dim rounded-lg p-4 flex items-center gap-2 flex-wrap">
+            <ListChecks size={16} className="text-brand-500" />
+            <span className="text-[11px] font-black uppercase tracking-widest text-text-main">Check-Lists creados</span>
+            <span className="text-[8px] font-bold uppercase text-text-dim">(todo lo armado, agrupado por tipo y por rol)</span>
+          </div>
+
+          {creados.length === 0 && (
+            <div className="bg-bg-sidebar border border-border-dim rounded-lg p-8 text-center">
+              <p className="text-[10px] font-bold uppercase text-text-dim">Todavía no hay check-lists armados. Andá a «Armar Check-Lists» para asignar preguntas.</p>
+            </div>
+          )}
+
+          {creados.map(({ tipo, roles, totalPreg }) => (
+            <div key={tipo} className="bg-bg-sidebar border border-border-dim rounded-lg p-4 space-y-3">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-violet-500">●</span>
+                <h3 className="text-[12px] font-black uppercase tracking-widest text-text-main">Check-List de {tipo}</h3>
+                <span className="text-[8px] font-black uppercase text-text-dim">{roles.length} rol(es) · {totalPreg} preguntas</span>
+              </div>
+
+              <div className="space-y-2">
+                {roles.map(({ role, preguntas }) => {
+                  const k = `${tipo}|${role}`;
+                  const abierto = creadosAbierto.has(k);
+                  return (
+                    <div key={k} className="bg-bg-card border border-border-dim rounded">
+                      <div className="w-full flex items-center gap-2 px-3 py-2">
+                        <button type="button" onClick={() => toggleCreado(k)} className="flex-1 flex items-center gap-2 text-left">
+                          <ChevronRight size={14} className={cn("text-text-dim transition-transform shrink-0", abierto && "rotate-90")} />
+                          <Users size={13} className="text-brand-500 shrink-0" />
+                          <span className="text-[11px] font-black uppercase text-text-main">{nombreRol(role)}</span>
+                          <span className="text-[8px] font-black uppercase text-text-dim">({preguntas.length})</span>
+                        </button>
+                        {!isReadOnly && (
+                          <button type="button" onClick={() => borrarGrupo(tipo, role)}
+                            className="text-text-dim hover:text-red-500 shrink-0" title="Eliminar este check-list para este rol">
+                            <Trash2 size={13} />
+                          </button>
+                        )}
+                      </div>
+                      {abierto && (
+                        <div className="px-3 pb-3 pt-0 space-y-1">
+                          {preguntas.map((p, i) => (
+                            <div key={i} className="flex items-start gap-2 bg-bg-accent/50 border border-border-dim/60 rounded px-2.5 py-1.5">
+                              <Check size={12} className="text-brand-500 mt-0.5 shrink-0" />
+                              <span className="flex-1 text-[11px] font-bold text-text-main">{p.task}</span>
+                              {p.turnos.length > 0 && (
+                                <span className="flex gap-1 shrink-0">
+                                  {p.turnos.map(tu => (
+                                    <span key={tu} className="text-[7px] font-black uppercase bg-amber-500/15 text-amber-600 border border-amber-500/30 rounded px-1.5 py-0.5">{tu}</span>
+                                  ))}
+                                </span>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </div>
       )}
 
       {/* ─── ARMAR CHECK-LIST ─── */}
