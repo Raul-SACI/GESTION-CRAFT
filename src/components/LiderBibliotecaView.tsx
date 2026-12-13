@@ -14,6 +14,7 @@ import { supabase } from '../lib/supabase';
 interface Funcion { id: string; role: string; name: string; orden?: number; }
 interface Tarea { id: string; funcion_id: string; role: string; title: string; description: string | null; orden?: number; }
 interface Categoria { id: number; name: string; sort_order: number; active: boolean; notify_on_complete?: boolean; }
+interface Pregunta { id: number; categoria: string; task: string; orden: number; }
 
 const uid = () => `${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
 
@@ -36,6 +37,12 @@ export default function LiderBibliotecaView({
   const [categorias, setCategorias] = useState<Categoria[]>([]);
   const [nuevaCat, setNuevaCat] = useState('');
   const [editCat, setEditCat] = useState<{ id: number; name: string } | null>(null);
+
+  // Repositorio de preguntas por tipo de check-list (global, compartido)
+  const [preguntas, setPreguntas] = useState<Pregunta[]>([]);
+  const [nuevaPregCat, setNuevaPregCat] = useState('');
+  const [nuevaPregunta, setNuevaPregunta] = useState('');
+  const [editPreg, setEditPreg] = useState<{ id: number; task: string } | null>(null);
 
   // Importación desde Excel
   const [importFileName, setImportFileName] = useState('');
@@ -110,6 +117,48 @@ export default function LiderBibliotecaView({
     const { error } = await supabase.from('checklist_categorias').delete().eq('id', c.id);
     if (error) { alert('Error al eliminar: ' + error.message); return; }
     await cargarCategorias();
+  };
+
+  // ─── Repositorio de preguntas por tipo ───
+  const cargarPreguntas = async () => {
+    try {
+      const { data } = await supabase.from('checklist_biblioteca').select('*').order('categoria').order('orden').limit(20000);
+      setPreguntas((data as Pregunta[]) || []);
+    } catch { setPreguntas([]); }
+  };
+  useEffect(() => { cargarPreguntas(); }, []);
+
+  const agregarPregunta = async () => {
+    if (isReadOnly) return;
+    const task = nuevaPregunta.trim();
+    const categoria = (nuevaPregCat || categorias[0]?.name || 'General').trim();
+    if (!task) return;
+    if (preguntas.some(p => p.categoria === categoria && p.task.toLowerCase() === task.toLowerCase())) {
+      alert('Esa pregunta ya existe en ese tipo de check-list.'); return;
+    }
+    const maxOrden = preguntas.filter(p => p.categoria === categoria).reduce((m, p) => Math.max(m, p.orden), 0);
+    const { error } = await supabase.from('checklist_biblioteca').insert({ categoria, task, orden: maxOrden + 1 });
+    if (error) { alert('Error al agregar la pregunta: ' + error.message); return; }
+    setNuevaPregunta('');
+    await cargarPreguntas();
+  };
+
+  const guardarPregunta = async () => {
+    if (!editPreg) return;
+    const task = editPreg.task.trim();
+    if (!task) return;
+    const { error } = await supabase.from('checklist_biblioteca').update({ task }).eq('id', editPreg.id);
+    if (error) { alert('Error: ' + error.message); return; }
+    setEditPreg(null);
+    await cargarPreguntas();
+  };
+
+  const borrarPregunta = async (p: Pregunta) => {
+    if (isReadOnly) return;
+    if (!window.confirm('¿Eliminar esta pregunta del repositorio?\nLas tareas ya asignadas no se borran.')) return;
+    const { error } = await supabase.from('checklist_biblioteca').delete().eq('id', p.id);
+    if (error) { alert('Error al eliminar: ' + error.message); return; }
+    await cargarPreguntas();
   };
 
   const agregarFuncion = async () => {
@@ -374,6 +423,86 @@ export default function LiderBibliotecaView({
               )}
             </div>
           ))}
+        </div>
+      </div>
+
+      {/* Repositorio de preguntas (tareas) por tipo de check-list */}
+      <div className="bg-bg-sidebar border border-border-dim rounded-lg p-4 space-y-3">
+        <div className="flex items-center gap-2 flex-wrap">
+          <ListChecks size={15} className="text-sky-500" />
+          <h3 className="text-[11px] font-black uppercase tracking-widest text-text-main">Preguntas de check-list</h3>
+          <span className="text-[8px] font-bold uppercase text-text-dim tracking-wide">(banco de preguntas por tipo · se eligen al armar el check-list, no se escriben a mano)</span>
+        </div>
+
+        {/* Alta de pregunta */}
+        {!isReadOnly && (
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={nuevaPregCat}
+              onChange={e => setNuevaPregCat(e.target.value)}
+              className="bg-bg-accent border border-border-dim rounded px-2 py-2 text-[11px] font-black uppercase text-text-main outline-none focus:border-brand-500 min-w-[150px]">
+              <option value="">{categorias[0] ? `Tipo (${categorias[0].name})` : 'Tipo'}</option>
+              {categorias.map(c => <option key={c.id} value={c.name}>{c.name}</option>)}
+            </select>
+            <input
+              type="text"
+              value={nuevaPregunta}
+              onChange={e => setNuevaPregunta(e.target.value)}
+              onKeyDown={e => { if (e.key === 'Enter') agregarPregunta(); }}
+              placeholder="Nueva pregunta (ej. ¿Las heladeras están a temperatura?)"
+              className="flex-1 min-w-[240px] bg-bg-accent border border-border-dim rounded px-3 py-2 text-[11px] font-bold text-text-main outline-none focus:border-brand-500"
+            />
+            <button onClick={agregarPregunta} disabled={!nuevaPregunta.trim()}
+              className="flex items-center gap-1.5 bg-sky-600 hover:bg-sky-500 text-white px-4 py-2 rounded text-[9px] font-black uppercase tracking-widest transition-all disabled:opacity-40">
+              <Plus size={13} /> Agregar pregunta
+            </button>
+          </div>
+        )}
+
+        {/* Listado de preguntas agrupadas por tipo */}
+        <div className="space-y-3">
+          {preguntas.length === 0 && (
+            <p className="text-[9px] font-bold uppercase text-text-dim opacity-60 py-1">No hay preguntas cargadas todavía.</p>
+          )}
+          {Array.from(new Set(preguntas.map(p => p.categoria))).sort().map(cat => {
+            const items = preguntas.filter(p => p.categoria === cat).sort((a, b) => a.orden - b.orden);
+            return (
+              <div key={cat} className="space-y-1.5">
+                <div className="flex items-center gap-2">
+                  <span className="text-[9px] font-black uppercase tracking-widest text-sky-500">{cat}</span>
+                  <span className="text-[8px] font-bold text-text-dim">({items.length})</span>
+                </div>
+                {items.map(p => (
+                  <div key={p.id} className="flex items-center gap-2 bg-bg-card border border-border-dim rounded px-3 py-1.5">
+                    {editPreg?.id === p.id ? (
+                      <>
+                        <input
+                          type="text"
+                          value={editPreg.task}
+                          onChange={e => setEditPreg({ ...editPreg, task: e.target.value })}
+                          onKeyDown={e => { if (e.key === 'Enter') guardarPregunta(); if (e.key === 'Escape') setEditPreg(null); }}
+                          autoFocus
+                          className="flex-1 bg-bg-accent border border-brand-500 rounded px-2 py-1 text-[11px] font-bold text-text-main outline-none"
+                        />
+                        <button onClick={guardarPregunta} className="text-emerald-500 hover:text-emerald-400"><Save size={14} /></button>
+                        <button onClick={() => setEditPreg(null)} className="text-text-dim hover:text-text-main"><X size={14} /></button>
+                      </>
+                    ) : (
+                      <>
+                        <span className="flex-1 text-[11px] font-bold text-text-main">{p.task}</span>
+                        {!isReadOnly && (
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button onClick={() => setEditPreg({ id: p.id, task: p.task })} className="text-text-dim hover:text-brand-500" title="Editar"><Edit2 size={13} /></button>
+                            <button onClick={() => borrarPregunta(p)} className="text-text-dim hover:text-red-500" title="Eliminar"><Trash2 size={13} /></button>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                ))}
+              </div>
+            );
+          })}
         </div>
       </div>
 
