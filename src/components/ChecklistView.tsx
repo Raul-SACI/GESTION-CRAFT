@@ -70,6 +70,13 @@ interface Categoria {
   notify_on_complete?: boolean; // avisar al líder al completar este tipo de check-list
 }
 
+interface Deadline {
+  id: number;
+  categoria: string;
+  turno: string;    // 'Mañana' | 'Tarde' | '' (aplica a todos)
+  deadline: string; // 'HH:MM'
+}
+
 export default function ChecklistView({
   branches,
   selectedBranchId,
@@ -96,6 +103,8 @@ export default function ChecklistView({
   const [tareas, setTareas] = useState<Tarea[]>([]);
   const [rolesDisponibles, setRolesDisponibles] = useState<RolConfig[]>([]);
   const [categorias, setCategorias] = useState<Categoria[]>([]);
+  // Horas tope por check-list (categoría + turno). Pasada la hora: "vencido" y no se puede completar.
+  const [deadlines, setDeadlines] = useState<Deadline[]>([]);
   // Rol para el que se están armando las tareas (lo elige quien administra)
   const [rolesDestino, setRolesDestino] = useState<string[]>([]); // se puede armar para varios roles a la vez
   const [marcas, setMarcas] = useState<Record<string, { id: string; done: boolean; by?: string }>>({});
@@ -189,6 +198,49 @@ export default function ChecklistView({
     } catch { setCategorias([]); }
   };
 
+  // ── Horas tope (deadlines) por check-list ──
+  const cargarDeadlines = async () => {
+    try {
+      const { data } = await supabase.from('checklist_deadlines').select('*').limit(5000);
+      setDeadlines((data as Deadline[]) || []);
+    } catch { setDeadlines([]); }
+  };
+
+  // Hora tope para un (categoría, turno): match exacto por turno; si no hay, el de turno '' (todos).
+  const horaTope = (categoria: string, turno: string): string | null => {
+    const cat = (categoria || 'General').toLowerCase();
+    const tu = turno || '';
+    const exacto = deadlines.find(d => d.categoria.toLowerCase() === cat && (d.turno || '') === tu);
+    if (exacto) return exacto.deadline;
+    const general = deadlines.find(d => d.categoria.toLowerCase() === cat && (d.turno || '') === '');
+    return general?.deadline || null;
+  };
+
+  // ¿El check-list (categoría, turno) está vencido para la fecha elegida?
+  const estaVencido = (categoria: string, turno: string): boolean => {
+    const tope = horaTope(categoria, turno);
+    if (!tope) return false;
+    const limite = new Date(`${fecha}T${tope}:00`);
+    if (isNaN(limite.getTime())) return false;
+    return Date.now() > limite.getTime();
+  };
+
+  // Guarda/actualiza/borra la hora tope de un (categoría, turno).
+  const guardarDeadline = async (categoria: string, turno: string, value: string) => {
+    const tu = turno || '';
+    try {
+      if (!value) {
+        await supabase.from('checklist_deadlines').delete()
+          .eq('categoria', categoria).eq('turno', tu);
+      } else {
+        await supabase.from('checklist_deadlines')
+          .upsert({ categoria, turno: tu, deadline: value, updated_at: new Date().toISOString() },
+                  { onConflict: 'categoria,turno' });
+      }
+      await cargarDeadlines();
+    } catch (e: any) { alert('Error al guardar la hora tope: ' + (e?.message || e)); }
+  };
+
   // Enciende/apaga el aviso al líder para TODO un tipo de check-list (categoría)
   const toggleCategoriaAvisa = async (cat: Categoria) => {
     const { error } = await supabase
@@ -267,7 +319,7 @@ export default function ChecklistView({
     } catch { setMarcasMes([]); }
   };
 
-  useEffect(() => { cargarTareas(); cargarRoles(); cargarCategorias(); cargarBiblioteca(); }, []);
+  useEffect(() => { cargarTareas(); cargarRoles(); cargarCategorias(); cargarBiblioteca(); cargarDeadlines(); }, []);
   useEffect(() => { cargarMarcas(); cargarMarcasMes(); }, [fecha, branchMarcas]);
 
   // Roles que tienen al menos una tarea creada (para que el líder elija a quién monitorear).
@@ -416,6 +468,7 @@ export default function ChecklistView({
   // Se consolidan las preguntas distintas (sin repetir por día/sucursal), con sus turnos.
   const creados = useMemo(() => {
     const byTipo = new Map<string, Map<string, Map<string, Set<string>>>>(); // tipo -> rol -> pregunta -> turnos
+    const turnosPorTipo = new Map<string, Set<string>>(); // tipo -> turnos presentes
     tareas.forEach(t => {
       const tipo = t.categoria || 'General';
       const role = t.role || '—';
@@ -427,6 +480,8 @@ export default function ChecklistView({
       const preguntas = roles.get(role)!;
       if (!preguntas.has(task)) preguntas.set(task, new Set());
       if (t.turno) preguntas.get(task)!.add(t.turno);
+      if (!turnosPorTipo.has(tipo)) turnosPorTipo.set(tipo, new Set());
+      turnosPorTipo.get(tipo)!.add(t.turno || '');
     });
     // Orden y nombre "lindo" del tipo, tolerante a mayúsculas (las tareas pueden
     // tener la categoría en minúscula aunque en la tabla esté capitalizada).
@@ -447,7 +502,8 @@ export default function ChecklistView({
               .sort((a, b) => a.task.localeCompare(b.task)),
           }));
         const totalPreg = roles.reduce((m, r) => m + r.preguntas.length, 0);
-        return { tipo, label: nombreTipo(tipo), roles, totalPreg };
+        const turnos = Array.from(turnosPorTipo.get(tipo) || []).sort(); // '' primero, luego Mañana/Tarde
+        return { tipo, label: nombreTipo(tipo), roles, totalPreg, turnos };
       });
   }, [tareas, categorias, rolesDisponibles]);
 
@@ -497,33 +553,43 @@ export default function ChecklistView({
   const filaDiaria = (t: Tarea) => {
     const marca = marcas[t.id];
     const hecha = marca?.done;
+    const tope = horaTope(t.categoria || 'General', t.turno || '');
+    const vencido = !hecha && estaVencido(t.categoria || 'General', t.turno || '');
     return (
       <div key={t.id}
         onClick={() => { if (!modoMonitoreo) toggleMarca(t.id); }}
         className={cn(
           "flex items-center gap-3 p-3.5 rounded-lg border transition-all",
-          modoMonitoreo ? "cursor-default" : "cursor-pointer",
+          modoMonitoreo || vencido ? "cursor-default" : "cursor-pointer",
           hecha
             ? "bg-emerald-500/5 border-emerald-500/30"
-            : modoMonitoreo
-              ? "bg-red-500/5 border-red-500/30"
-              : "bg-bg-card border-border-dim hover:border-brand-500/40"
+            : vencido
+              ? "bg-red-500/10 border-red-500/40"
+              : modoMonitoreo
+                ? "bg-red-500/5 border-red-500/30"
+                : "bg-bg-card border-border-dim hover:border-brand-500/40"
         )}>
         <div className={cn(
           "w-5 h-5 rounded border-2 flex items-center justify-center shrink-0 transition-all",
-          hecha ? "bg-emerald-500 border-emerald-500" : modoMonitoreo ? "border-red-500/50" : "border-border-dim"
+          hecha ? "bg-emerald-500 border-emerald-500" : vencido ? "border-red-500/60" : modoMonitoreo ? "border-red-500/50" : "border-border-dim"
         )}>
           {hecha && <Check size={13} className="text-white" strokeWidth={3} />}
+          {vencido && <X size={13} className="text-red-500" strokeWidth={3} />}
         </div>
         <div className="flex-1 min-w-0">
           <p className={cn("text-[11px] font-bold uppercase",
-            hecha ? "text-text-dim line-through" : "text-text-main")}>{t.task}</p>
+            hecha ? "text-text-dim line-through" : vencido ? "text-red-500" : "text-text-main")}>{t.task}</p>
           {marca?.by && hecha ? (
             <p className="text-[8px] font-bold uppercase text-emerald-600 mt-0.5">Marcada por {marca.by}</p>
+          ) : vencido ? (
+            <p className="text-[8px] font-black uppercase text-red-500 mt-0.5">Vencido · debía completarse hasta las {tope} hs</p>
           ) : modoMonitoreo && !hecha ? (
             <p className="text-[8px] font-black uppercase text-red-500 mt-0.5">Pendiente</p>
           ) : null}
         </div>
+        {vencido && (
+          <span className="text-[8px] font-black uppercase px-2 py-0.5 rounded shrink-0 text-red-600 bg-red-500/15 border border-red-500/40">Vencido</span>
+        )}
         {(() => {
           const esTodas = !t.branch_id || t.branch_id === 'all';
           const suc = esTodas ? 'Todas' : (branches.find(b => b.id === t.branch_id)?.name || t.branch_id);
@@ -585,6 +651,18 @@ export default function ChecklistView({
     const marcaBranch = selectedBranchId === 'all' ? 'all' : selectedBranchId;
     const actual = marcas[taskId];
     const nuevoEstado = !actual?.done;
+    // Bloqueo por hora tope: si el check-list está vencido, no se puede COMPLETAR
+    // (sí se puede destildar para corregir).
+    if (nuevoEstado) {
+      const tt = (modoMonitoreo ? tareasMonitor : misTareasHoy).find(t => t.id === taskId)
+        || tareas.find(t => t.id === taskId);
+      const cat = tt?.categoria || 'General';
+      const tu = tt?.turno || '';
+      if (estaVencido(cat, tu)) {
+        alert(`Vencido: este check-list debía completarse hasta las ${horaTope(cat, tu)} hs. Ya no se puede marcar.`);
+        return;
+      }
+    }
     const id = `${taskId}-${marcaBranch}-${fecha}`;
     const { error } = await supabase.from('checklist_marks').upsert({
       id,
@@ -921,13 +999,32 @@ export default function ChecklistView({
             </div>
           )}
 
-          {creados.map(({ tipo, label, roles, totalPreg }) => (
+          {creados.map(({ tipo, label, roles, totalPreg, turnos }) => (
             <div key={tipo} className="bg-bg-sidebar border border-border-dim rounded-lg p-4 space-y-3">
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-violet-500">●</span>
                 <h3 className="text-[12px] font-black uppercase tracking-widest text-text-main">Check-List de {label}</h3>
                 <span className="text-[8px] font-black uppercase text-text-dim">{roles.length} rol(es) · {totalPreg} preguntas</span>
               </div>
+
+              {/* Hora tope por turno: pasada la hora, el operativo no puede completar y se marca "vencido" */}
+              {!isReadOnly && (
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-2 bg-bg-accent/50 border border-border-dim rounded px-3 py-2">
+                  <span className="flex items-center gap-1.5 text-[8px] font-black uppercase tracking-widest text-text-dim">
+                    <Clock size={12} className="text-amber-500" /> Hora tope
+                  </span>
+                  {turnos.map(tu => (
+                    <label key={tu || 'todos'} className="flex items-center gap-1.5">
+                      <span className="text-[9px] font-black uppercase text-text-main">{tu || 'Todos'}:</span>
+                      <input type="time"
+                        value={deadlines.find(d => d.categoria.toLowerCase() === tipo.toLowerCase() && (d.turno || '') === (tu || ''))?.deadline || ''}
+                        onChange={e => guardarDeadline(tipo, tu, e.target.value)}
+                        className="w-28 bg-bg-card border border-border-dim rounded px-2 py-1 text-[10px] font-mono font-bold text-text-main outline-none focus:border-brand-500" />
+                    </label>
+                  ))}
+                  <span className="text-[7px] font-bold uppercase text-text-dim opacity-70">Vacío = sin límite</span>
+                </div>
+              )}
 
               <div className="space-y-2">
                 {roles.map(({ role, preguntas }) => {
