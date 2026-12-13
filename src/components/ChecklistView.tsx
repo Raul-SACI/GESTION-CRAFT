@@ -215,7 +215,9 @@ export default function ChecklistView({
   const cargarTareas = async () => {
     setLoading(true);
     try {
-      const { data } = await supabase.from('checklist_tasks').select('*').order('time');
+      // limit alto: por defecto PostgREST corta en 1000 filas y con muchos check-list
+      // (roles × preguntas × días) se superaría, ocultando tareas en silencio.
+      const { data } = await supabase.from('checklist_tasks').select('*').order('time').limit(20000);
       setTareas((data as Tarea[]) || []);
     } catch { setTareas([]); }
     setLoading(false);
