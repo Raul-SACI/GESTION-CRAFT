@@ -32,6 +32,7 @@ Deno.serve(async (req) => {
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
   try {
     const body = await req.json();
+    const kind = norm(body.kind) === "overdue" ? "overdue" : "completed";
     const role = String(body.role ?? "");
     const roleLabel = String(body.role_label ?? role);
     const turno = String(body.turno ?? "");
@@ -41,20 +42,22 @@ Deno.serve(async (req) => {
     const branchName = String(body.branch_name ?? branchId);
     const by = String(body.by ?? "");
     const completedAt = String(body.completed_at ?? "");
+    const deadline = String(body.deadline ?? "");
     const tasks: string[] = Array.isArray(body.tasks) ? body.tasks : [];
     if (!role || !fecha || !branchId) return json({ error: "faltan_datos" }, 400);
 
     const sb = createClient(SB_URL, SB_SERVICE);
 
-    // 1) Dedupe: reservar el aviso (uno por sucursal+rol+turno+categoría+fecha). Si ya existe, no reenvía.
+    // 1) Dedupe: reservar el aviso (uno por sucursal+rol+turno+categoría+fecha+tipo de aviso).
+    //    Así el aviso de "completado" y el de "vencido" no se pisan entre sí.
     const { error: insErr } = await sb.from("checklist_notifications")
-      .insert({ branch_id: branchId, role, turno, categoria, fecha });
+      .insert({ branch_id: branchId, role, turno, categoria, fecha, kind });
     if (insErr) {
       if ((insErr as { code?: string }).code === "23505") return json({ skipped: "ya_enviado" });
       return json({ error: insErr.message }, 500);
     }
     const liberar = () => sb.from("checklist_notifications")
-      .delete().eq("branch_id", branchId).eq("role", role).eq("turno", turno).eq("categoria", categoria).eq("fecha", fecha);
+      .delete().eq("branch_id", branchId).eq("role", role).eq("turno", turno).eq("categoria", categoria).eq("fecha", fecha).eq("kind", kind);
 
     // 2) Resolver destinatarios según la regla del rol (match por operative_role o label).
     const { data: rules } = await sb.from("checklist_notify_rules").select("operative_role, emails, label, active");
@@ -66,33 +69,64 @@ Deno.serve(async (req) => {
 
     // 3) Armar y enviar el mail con Resend.
     const fechaTxt = fecha.split("-").reverse().join("/");
-    const catTxt = categoria && categoria !== "General" ? `Check-List de ${categoria}` : "";
+    const catName = categoria && categoria !== "General" ? categoria : "";
+    const catTxt = catName ? `Check-List de ${catName}` : "";
     const turnoTxt = turno === "Mañana" ? "turno mañana" : turno === "Tarde" ? "turno tarde" : (turno || "");
-    // Qué se completó: prioriza el tipo de check-list (categoría); si no, el turno.
     const quemsg = catTxt || (turno === "Mañana" ? "apertura (turno mañana)" : turno === "Tarde" ? "cierre (turno tarde)" : "check-list");
-    const subject = catTxt
-      ? `✅ ${branchName} · ${roleLabel} completó el ${catTxt}${turnoTxt ? ` (${turnoTxt})` : ""}`
-      : `✅ ${branchName} · ${roleLabel} completó el ${quemsg}`;
-    const lista = tasks.length ? `<p style="margin:14px 0 4px;color:#555;font-size:13px">Tareas completadas:</p><ul style="margin:0;padding-left:18px;color:#333;font-size:13px">${tasks.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>` : "";
-    const html = `<div style="font-family:Arial,Helvetica,sans-serif;max-width:560px;margin:0 auto">
-      <div style="background:#e11d48;color:#fff;padding:16px 20px;border-radius:10px 10px 0 0">
-        <div style="font-size:12px;letter-spacing:2px;text-transform:uppercase;opacity:.85">CRAFT · Check-List</div>
-        <div style="font-size:18px;font-weight:800;margin-top:4px">✅ Check-list completado</div>
-      </div>
-      <div style="border:1px solid #eee;border-top:none;border-radius:0 0 10px 10px;padding:18px 20px;color:#222">
-        <p style="margin:0 0 10px;font-size:14px">El <b>${esc(quemsg)}</b> de <b>${esc(branchName)}</b> fue completado.</p>
-        <table style="font-size:13px;color:#333;border-collapse:collapse">
-          <tr><td style="padding:2px 10px 2px 0;color:#888">Sucursal</td><td><b>${esc(branchName)}</b></td></tr>
-          <tr><td style="padding:2px 10px 2px 0;color:#888">Rol</td><td><b>${esc(roleLabel)}</b></td></tr>
-          ${catTxt ? `<tr><td style="padding:2px 10px 2px 0;color:#888">Check-List</td><td><b>${esc(categoria)}</b></td></tr>` : ""}
-          <tr><td style="padding:2px 10px 2px 0;color:#888">Turno</td><td>${esc(turno || "—")}</td></tr>
-          <tr><td style="padding:2px 10px 2px 0;color:#888">Fecha</td><td>${esc(fechaTxt)}${completedAt ? ` · ${esc(completedAt)} hs` : ""}</td></tr>
-          ${by ? `<tr><td style="padding:2px 10px 2px 0;color:#888">Completado por</td><td>${esc(by)}</td></tr>` : ""}
-        </table>
-        ${lista}
-        <p style="margin:16px 0 0;font-size:11px;color:#999">Aviso automático de GESTION CRAFT. Recibís este correo porque sos el responsable configurado para este check-list.</p>
-      </div>
-    </div>`;
+
+    let subject: string;
+    let html: string;
+    if (kind === "overdue") {
+      // ── Aviso de VENCIDO ──
+      subject = catTxt
+        ? `⚠️ ${branchName} · ${roleLabel} NO completó a tiempo el ${catTxt}${turnoTxt ? ` (${turnoTxt})` : ""}`
+        : `⚠️ ${branchName} · ${roleLabel} NO completó a tiempo el ${quemsg}`;
+      const lista = tasks.length ? `<p style="margin:14px 0 4px;color:#555;font-size:13px">Tareas pendientes al vencer:</p><ul style="margin:0;padding-left:18px;color:#333;font-size:13px">${tasks.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>` : "";
+      html = `<div style="font-family:Arial,Helvetica,sans-serif;max-width:560px;margin:0 auto">
+        <div style="background:#b91c1c;color:#fff;padding:16px 20px;border-radius:10px 10px 0 0">
+          <div style="font-size:12px;letter-spacing:2px;text-transform:uppercase;opacity:.85">CRAFT · Check-List</div>
+          <div style="font-size:18px;font-weight:800;margin-top:4px">⚠️ Check-list vencido</div>
+        </div>
+        <div style="border:1px solid #eee;border-top:none;border-radius:0 0 10px 10px;padding:18px 20px;color:#222">
+          <p style="margin:0 0 10px;font-size:14px">El <b>${esc(quemsg)}</b> de <b>${esc(branchName)}</b> <b style="color:#b91c1c">no se completó a tiempo</b>${deadline ? ` (hora tope ${esc(deadline)} hs)` : ""}.</p>
+          <table style="font-size:13px;color:#333;border-collapse:collapse">
+            <tr><td style="padding:2px 10px 2px 0;color:#888">Sucursal</td><td><b>${esc(branchName)}</b></td></tr>
+            <tr><td style="padding:2px 10px 2px 0;color:#888">Rol</td><td><b>${esc(roleLabel)}</b></td></tr>
+            ${catTxt ? `<tr><td style="padding:2px 10px 2px 0;color:#888">Check-List</td><td><b>${esc(catName)}</b></td></tr>` : ""}
+            <tr><td style="padding:2px 10px 2px 0;color:#888">Turno</td><td>${esc(turno || "—")}</td></tr>
+            ${deadline ? `<tr><td style="padding:2px 10px 2px 0;color:#888">Hora tope</td><td><b>${esc(deadline)} hs</b></td></tr>` : ""}
+            <tr><td style="padding:2px 10px 2px 0;color:#888">Fecha</td><td>${esc(fechaTxt)}</td></tr>
+          </table>
+          ${lista}
+          <p style="margin:16px 0 0;font-size:11px;color:#999">Aviso automático de GESTION CRAFT. Recibís este correo porque sos el responsable configurado para este check-list.</p>
+        </div>
+      </div>`;
+    } else {
+      // ── Aviso de COMPLETADO ──
+      subject = catTxt
+        ? `✅ ${branchName} · ${roleLabel} completó el ${catTxt}${turnoTxt ? ` (${turnoTxt})` : ""}`
+        : `✅ ${branchName} · ${roleLabel} completó el ${quemsg}`;
+      const lista = tasks.length ? `<p style="margin:14px 0 4px;color:#555;font-size:13px">Tareas completadas:</p><ul style="margin:0;padding-left:18px;color:#333;font-size:13px">${tasks.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>` : "";
+      html = `<div style="font-family:Arial,Helvetica,sans-serif;max-width:560px;margin:0 auto">
+        <div style="background:#e11d48;color:#fff;padding:16px 20px;border-radius:10px 10px 0 0">
+          <div style="font-size:12px;letter-spacing:2px;text-transform:uppercase;opacity:.85">CRAFT · Check-List</div>
+          <div style="font-size:18px;font-weight:800;margin-top:4px">✅ Check-list completado</div>
+        </div>
+        <div style="border:1px solid #eee;border-top:none;border-radius:0 0 10px 10px;padding:18px 20px;color:#222">
+          <p style="margin:0 0 10px;font-size:14px">El <b>${esc(quemsg)}</b> de <b>${esc(branchName)}</b> fue completado.</p>
+          <table style="font-size:13px;color:#333;border-collapse:collapse">
+            <tr><td style="padding:2px 10px 2px 0;color:#888">Sucursal</td><td><b>${esc(branchName)}</b></td></tr>
+            <tr><td style="padding:2px 10px 2px 0;color:#888">Rol</td><td><b>${esc(roleLabel)}</b></td></tr>
+            ${catTxt ? `<tr><td style="padding:2px 10px 2px 0;color:#888">Check-List</td><td><b>${esc(catName)}</b></td></tr>` : ""}
+            <tr><td style="padding:2px 10px 2px 0;color:#888">Turno</td><td>${esc(turno || "—")}</td></tr>
+            <tr><td style="padding:2px 10px 2px 0;color:#888">Fecha</td><td>${esc(fechaTxt)}${completedAt ? ` · ${esc(completedAt)} hs` : ""}</td></tr>
+            ${by ? `<tr><td style="padding:2px 10px 2px 0;color:#888">Completado por</td><td>${esc(by)}</td></tr>` : ""}
+          </table>
+          ${lista}
+          <p style="margin:16px 0 0;font-size:11px;color:#999">Aviso automático de GESTION CRAFT. Recibís este correo porque sos el responsable configurado para este check-list.</p>
+        </div>
+      </div>`;
+    }
 
     const resp = await fetch("https://api.resend.com/emails", {
       method: "POST",
@@ -105,7 +139,7 @@ Deno.serve(async (req) => {
       return json({ error: "resend_error", detail: t }, 502);
     }
     await sb.from("checklist_notifications")
-      .update({ to_emails: emails }).eq("branch_id", branchId).eq("role", role).eq("turno", turno).eq("categoria", categoria).eq("fecha", fecha);
+      .update({ to_emails: emails }).eq("branch_id", branchId).eq("role", role).eq("turno", turno).eq("categoria", categoria).eq("fecha", fecha).eq("kind", kind);
     return json({ sent: true, to: emails });
   } catch (e) {
     return json({ error: String((e as Error)?.message ?? e) }, 500);

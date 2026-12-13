@@ -10,7 +10,7 @@
  * Las tareas son recurrentes por día de la semana (una tarea del "Lunes 10:00"
  * aparece todos los lunes) y las marcas se guardan por fecha.
  */
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { motion } from 'motion/react';
 import { CheckSquare, Plus, Trash2, Clock, Calendar, ListChecks, Check, X, Users, Bell, ChevronRight, Search } from 'lucide-react';
 import { cn } from '../lib/utils';
@@ -105,6 +105,8 @@ export default function ChecklistView({
   const [categorias, setCategorias] = useState<Categoria[]>([]);
   // Horas tope por check-list (categoría + turno). Pasada la hora: "vencido" y no se puede completar.
   const [deadlines, setDeadlines] = useState<Deadline[]>([]);
+  // Avisos de vencido ya disparados en esta sesión (evita reenvíos; el server igual deduplica).
+  const vencidosAvisados = useRef<Set<string>>(new Set());
   // Rol para el que se están armando las tareas (lo elige quien administra)
   const [rolesDestino, setRolesDestino] = useState<string[]>([]); // se puede armar para varios roles a la vez
   const [marcas, setMarcas] = useState<Record<string, { id: string; done: boolean; by?: string }>>({});
@@ -441,6 +443,37 @@ export default function ChecklistView({
   // Diarias del día agrupadas por categoría (tipo de check-list)
   const tareasVistaPorCat = useMemo(() => agruparPorCategoria(tareasVista), [tareasVista, categorias]);
 
+  // Detecta check-lists VENCIDOS (pasó la hora tope sin completarse) y avisa al líder por mail.
+  // Se dispara cuando alguien abre la vista después de la hora tope; el server deduplica.
+  useEffect(() => {
+    const branchId = branchMarcas;
+    if (!branchId || branchId === 'all') return; // hace falta una sucursal concreta
+    const roleId = modoMonitoreo ? monitorRol : miRol;
+    const roleLabel = modoMonitoreo ? nombreRol(monitorRol) : (currentUserRole || miRol);
+    if (!roleId) return;
+    // Agrupar lo visible por (categoría, turno)
+    const grupos = new Map<string, { categoria: string; turno: string; tasks: Tarea[] }>();
+    tareasVista.forEach(t => {
+      const categoria = t.categoria || 'General';
+      const turno = t.turno || '';
+      const k = `${categoria}||${turno}`;
+      if (!grupos.has(k)) grupos.set(k, { categoria, turno, tasks: [] });
+      grupos.get(k)!.tasks.push(t);
+    });
+    grupos.forEach(({ categoria, turno, tasks }) => {
+      const catCfg = categorias.find(c => c.name.toLowerCase() === categoria.toLowerCase());
+      if (!catCfg?.notify_on_complete) return;         // solo si este check-list "avisa"
+      if (!estaVencido(categoria, turno)) return;       // aún no venció
+      const pendientes = tasks.filter(t => !marcas[t.id]?.done);
+      if (pendientes.length === 0) return;              // se completó a tiempo, no está vencido
+      const key = `${branchId}|${roleId}|${categoria}|${turno}|${fecha}`;
+      if (vencidosAvisados.current.has(key)) return;
+      vencidosAvisados.current.add(key);
+      notificarChecklistVencido(categoria, pendientes, turno, roleId, roleLabel, branchId);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tareasVista, marcas, deadlines, categorias, fecha, branchMarcas, modoMonitoreo, monitorRol, miRol]);
+
   // Dentro de un tipo, separar las tareas por turno (Mañana / Tarde / Sin turno)
   const porTurno = (lista: Tarea[]): Array<[string, Tarea[]]> => ([
     ['Mañana', lista.filter(t => t.turno === 'Mañana')],
@@ -611,16 +644,14 @@ export default function ChecklistView({
     );
   };
 
-  // Avisa al líder por mail cuando el operativo COMPLETA un check-list (una categoría) del turno.
-  // No bloquea la UI ni muestra error si el mail falla (la función deduplica server-side).
-  const notificarChecklistCompleto = async (categoria: string, tasks: Tarea[], turno: string) => {
+  // Envío genérico a la Edge Function de avisos (fire-and-forget, dedup server-side).
+  const enviarAviso = async (payload: Record<string, unknown>) => {
     try {
       // La app no usa Supabase Auth (login propio por roles), así que si no hay sesión
       // usamos el anon key como bearer: es un JWT válido y pasa el Verify JWT del gateway.
       const anon = import.meta.env.VITE_SUPABASE_ANON_KEY;
       const { data: { session } } = await supabase.auth.getSession();
       const token = session?.access_token || anon;
-      const hora = new Date().toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hour12: false });
       await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/notify-checklist`, {
         method: 'POST',
         headers: {
@@ -628,20 +659,40 @@ export default function ChecklistView({
           'Authorization': `Bearer ${token}`,
           'apikey': anon,
         },
-        body: JSON.stringify({
-          role: miRol,
-          role_label: currentUserRole || miRol,
-          turno,
-          categoria,
-          fecha,
-          branch_id: selectedBranchId,
-          branch_name: branches.find(b => b.id === selectedBranchId)?.name || selectedBranchId,
-          by: currentUserName || '',
-          completed_at: hora,
-          tasks: tasks.map(t => t.task),
-        }),
+        body: JSON.stringify(payload),
       });
-    } catch (e) { console.warn('No se pudo notificar el check-list completo:', e); }
+    } catch (e) { console.warn('No se pudo enviar el aviso de check-list:', e); }
+  };
+
+  // Avisa al líder por mail cuando el operativo COMPLETA un check-list (una categoría) del turno.
+  const notificarChecklistCompleto = async (categoria: string, tasks: Tarea[], turno: string) => {
+    const hora = new Date().toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hour12: false });
+    await enviarAviso({
+      kind: 'completed',
+      role: miRol,
+      role_label: currentUserRole || miRol,
+      turno, categoria, fecha,
+      branch_id: selectedBranchId,
+      branch_name: branches.find(b => b.id === selectedBranchId)?.name || selectedBranchId,
+      by: currentUserName || '',
+      completed_at: hora,
+      tasks: tasks.map(t => t.task),
+    });
+  };
+
+  // Avisa al líder por mail cuando un check-list queda VENCIDO (pasó la hora tope sin completarse).
+  const notificarChecklistVencido = async (categoria: string, pendientes: Tarea[], turno: string,
+    roleId: string, roleLabel: string, branchId: string) => {
+    await enviarAviso({
+      kind: 'overdue',
+      role: roleId,
+      role_label: roleLabel || roleId,
+      turno, categoria, fecha,
+      branch_id: branchId,
+      branch_name: branches.find(b => b.id === branchId)?.name || branchId,
+      deadline: horaTope(categoria, turno) || '',
+      tasks: pendientes.map(t => t.task),
+    });
   };
 
   const toggleMarca = async (taskId: string) => {
