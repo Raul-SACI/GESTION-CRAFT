@@ -54,12 +54,16 @@ where not exists (
     and coalesce(t.branch_id,'') = b.branch_id and coalesce(t.turno,'') = 'Mañana' and t.tipo = 'diaria'
 );
 
-notify pgrst, 'reload schema';
+-- 4) Hora tope 08:00 (vencido pasada esa hora; el aviso llega 20 min después)
+insert into public.checklist_deadlines (categoria, turno, deadline)
+values ('Depósito', 'Mañana', '08:00')
+on conflict (categoria, turno) do update set deadline = excluded.deadline;
 
--- 4) OPCIONAL · a quién avisar cuando este check-list se complete o venza.
---    (Descomentá y ajustá el/los mail(s) del líder responsable del depósito.)
--- insert into public.checklist_notify_rules (operative_role, emails, label)
--- select (select id from public.roles_config where name ilike '%encargado%dep%' order by length(name) limit 1),
---        array['ruizgastonorlando@gmail.com'], 'Líder Cocina y Depósito'
--- on conflict (operative_role) do update
---   set emails = excluded.emails, label = excluded.label, active = true, updated_at = now();
+-- 5) Aviso al líder (Líder de Cocina y Depósito) cuando se complete o venza
+delete from public.checklist_notify_rules
+where operative_role = (select id from public.roles_config where name ilike '%encargado%dep%' order by length(name) limit 1);
+insert into public.checklist_notify_rules (operative_role, emails, label)
+select (select id from public.roles_config where name ilike '%encargado%dep%' order by length(name) limit 1),
+       array['ruizgastonorlando@gmail.com'], 'Líder de Cocina y Depósito';
+
+notify pgrst, 'reload schema';
