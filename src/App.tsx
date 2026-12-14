@@ -254,6 +254,39 @@ function RelojFechaHora() {
   );
 }
 
+// Cuenta las tareas de check-list PENDIENTES de hoy para el rol del usuario (diarias del día,
+// de su sucursal, sin completar). Sirve para el globito de notificación del menú.
+function useChecklistPendientes(roleRaw: string | undefined, branchId: string, activeTab: string) {
+  const [pendientes, setPendientes] = useState(0);
+  useEffect(() => {
+    const role = String(roleRaw || '').toLowerCase();
+    if (!role) { setPendientes(0); return; }
+    let cancel = false;
+    const calc = async () => {
+      try {
+        const d = new Date();
+        const ymd = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        const weekday = d.getDay();
+        const orBranch = `branch_id.is.null,branch_id.eq.all${branchId && branchId !== 'all' ? `,branch_id.eq.${branchId}` : ''}`;
+        const { data: tareas } = await supabase.from('checklist_tasks')
+          .select('id').eq('role', role).eq('weekday', weekday).or(orBranch).limit(5000);
+        const ids = (tareas || []).map((t: any) => t.id);
+        if (ids.length === 0) { if (!cancel) setPendientes(0); return; }
+        const marksOr = branchId && branchId !== 'all' ? `branch_id.eq.${branchId},branch_id.eq.all` : 'branch_id.eq.all';
+        const { data: marcas } = await supabase.from('checklist_marks')
+          .select('task_id,done,branch_id').eq('date', ymd).or(marksOr).limit(10000);
+        const doneSet = new Set((marcas || []).filter((m: any) => m.done).map((m: any) => m.task_id));
+        const pend = ids.filter((id: string) => !doneSet.has(id)).length;
+        if (!cancel) setPendientes(pend);
+      } catch { if (!cancel) setPendientes(0); }
+    };
+    calc();
+    const int = setInterval(calc, 45000); // refresca por si se completan tareas
+    return () => { cancel = true; clearInterval(int); };
+  }, [roleRaw, branchId, activeTab]);
+  return pendientes;
+}
+
 export default function App() {
   if (!hasValidKey) {
     return <ApiKeySplash />;
@@ -612,6 +645,10 @@ function AppContent() {
     const found = branches.find(b => normBranch(b.name) === target);
     return found ? found.id : 'all';
   }, [currentUser, branches]);
+
+  // Globito de pendientes del check-list para el menú (tareas de hoy sin completar del rol).
+  const checklistBranch = selectedBranchId && selectedBranchId !== 'all' ? selectedBranchId : currentUserBranchId;
+  const checklistPendientes = useChecklistPendientes(currentUser.role, checklistBranch, activeTab);
 
   // Lock selectedBranchId if single_branch role
   useEffect(() => {
@@ -1414,7 +1451,14 @@ function AppContent() {
                         "transition-colors",
                         activeTab === item.id ? "text-brand-500" : "text-sidebar-dim group-hover:text-sidebar-text"
                       )} />
-                      {item.label}
+                      <span className="flex-1">{item.label}</span>
+                      {(item.id === 'checklist_sucursal' || item.id === 'checklist_lideres') && checklistPendientes > 0 && (
+                        <span
+                          title={`${checklistPendientes} check-list pendiente(s) hoy`}
+                          className="ml-auto min-w-[20px] h-5 px-1.5 rounded-full bg-red-500 text-white text-[10px] font-black flex items-center justify-center shadow-sm animate-pulse">
+                          {checklistPendientes > 99 ? '99+' : checklistPendientes}
+                        </span>
+                      )}
                     </button>
                     {isReorderingMode && currentUser.role === 'dueño' && (
                       <div className="absolute right-1 top-1/2 -translate-y-1/2 flex gap-1 opacity-0 group-hover/item:opacity-100 transition-opacity">
