@@ -4,7 +4,7 @@
 -- check-list diario turno Tarde para el rol Encargado de Depósito, atado SOLO
 -- a la sucursal Almacen y Producción. Idempotente. Correr una vez en Supabase.
 --
--- HORA TOPE DEL CIERRE: cambiá '22:00' (aparece en el paso 2 y en el paso 3)
+-- HORA TOPE DEL CIERRE: '17:00' (aparece en el paso 3 y en el paso 4)
 -- por la hora que quieras. El aviso de vencido llega 20 min después.
 -- ─────────────────────────────────────────────────────────────────────────────
 
@@ -50,7 +50,7 @@ preg(task) as (values
   ('Verificar que todos los equipos queden apagados')
 )
 insert into public.checklist_tasks (id, role, branch_id, task, tipo, turno, time, categoria, weekday, created_by, created_at)
-select gen_random_uuid()::text, r.role, b.branch_id, p.task, 'diaria', 'Tarde', '22:00', 'Depósito', wd.weekday, 'Carga inicial', now()
+select gen_random_uuid()::text, r.role, b.branch_id, p.task, 'diaria', 'Tarde', '17:00', 'Depósito', wd.weekday, 'Carga inicial', now()
 from r cross join b cross join preg p cross join generate_series(0,6) as wd(weekday)
 where not exists (
   select 1 from public.checklist_tasks t
@@ -60,7 +60,7 @@ where not exists (
 
 -- 4) Hora tope del cierre (turno Tarde)
 insert into public.checklist_deadlines (categoria, turno, deadline)
-values ('Depósito', 'Tarde', '22:00')
+values ('Depósito', 'Tarde', '17:00')
 on conflict (categoria, turno) do update set deadline = excluded.deadline;
 
 notify pgrst, 'reload schema';
