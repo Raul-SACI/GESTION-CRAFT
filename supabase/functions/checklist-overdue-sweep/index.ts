@@ -54,16 +54,19 @@ Deno.serve(async (req) => {
     const sb = createClient(SB_URL, SB_SERVICE);
 
     // Cargar todo lo necesario (service role; ignora RLS).
-    const [{ data: deadlines }, { data: cats }, { data: brs }] = await Promise.all([
+    const [{ data: deadlines }, { data: cats }, { data: brs }, { data: excl }] = await Promise.all([
       sb.from("checklist_deadlines").select("categoria, turno, deadline").limit(5000),
       sb.from("checklist_categorias").select("name, notify_on_complete").limit(5000),
       sb.from("branches").select("id, name").limit(5000),
+      sb.from("checklist_role_branch_excludes").select("role, branch_id").limit(20000),
     ]);
     if (!deadlines || deadlines.length === 0) return json({ ok: true, enviados: 0, motivo: "sin_deadlines" });
 
     const catNotify = new Map<string, boolean>();
     (cats ?? []).forEach((c: any) => catNotify.set(norm(c.name), c.notify_on_complete === true));
     const branches = (brs ?? []).filter((b: any) => b && b.id);
+    // Exclusiones rol → sucursal (el rol no opera en esa sucursal).
+    const excluidos = new Set((excl ?? []).map((e: any) => `${e.role}|${e.branch_id}`));
 
     // Tareas diarias de HOY (del día de la semana local).
     const { data: tareasHoy } = await sb.from("checklist_tasks")
@@ -119,6 +122,7 @@ Deno.serve(async (req) => {
         const candidatas = matching.length > 0 ? matching : branches;
 
         for (const b of candidatas) {
+          if (excluidos.has(`${role}|${b.id}`)) continue; // el rol no opera en esta sucursal
           const aplican = tareasRol.filter((t) => !t.branch_id || t.branch_id === "all" || t.branch_id === b.id);
           if (aplican.length === 0) continue;
           const pendientes = aplican.filter((t) =>

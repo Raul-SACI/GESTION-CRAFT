@@ -105,6 +105,8 @@ export default function ChecklistView({
   const [categorias, setCategorias] = useState<Categoria[]>([]);
   // Horas tope por check-list (categoría + turno). Pasada la hora: "vencido" y no se puede completar.
   const [deadlines, setDeadlines] = useState<Deadline[]>([]);
+  // Exclusiones rol → sucursal (dónde NO opera un rol). No se avisa por esas combinaciones.
+  const [roleExcludes, setRoleExcludes] = useState<{ id: number; role: string; branch_id: string }[]>([]);
   // Avisos de vencido ya disparados en esta sesión (evita reenvíos; el server igual deduplica).
   const vencidosAvisados = useRef<Set<string>>(new Set());
   // Rol para el que se están armando las tareas (lo elige quien administra)
@@ -206,6 +208,30 @@ export default function ChecklistView({
       const { data } = await supabase.from('checklist_deadlines').select('*').limit(5000);
       setDeadlines((data as Deadline[]) || []);
     } catch { setDeadlines([]); }
+  };
+
+  // ── Exclusiones rol → sucursal ──
+  const cargarRoleExcludes = async () => {
+    try {
+      const { data } = await supabase.from('checklist_role_branch_excludes').select('*').limit(5000);
+      setRoleExcludes((data as { id: number; role: string; branch_id: string }[]) || []);
+    } catch { setRoleExcludes([]); }
+  };
+  // ¿El rol NO opera en esa sucursal? (está excluido)
+  const estaExcluido = (role: string, branchId: string) =>
+    roleExcludes.some(e => e.role === role && e.branch_id === branchId);
+  // Alterna la exclusión de un (rol, sucursal).
+  const toggleExcluir = async (role: string, branchId: string) => {
+    if (isReadOnly) return;
+    try {
+      const existente = roleExcludes.find(e => e.role === role && e.branch_id === branchId);
+      if (existente) {
+        await supabase.from('checklist_role_branch_excludes').delete().eq('id', existente.id);
+      } else {
+        await supabase.from('checklist_role_branch_excludes').insert({ role, branch_id: branchId });
+      }
+      await cargarRoleExcludes();
+    } catch (e: any) { alert('Error al guardar la exclusión: ' + (e?.message || e)); }
   };
 
   // Hora tope para un (categoría, turno): match exacto por turno; si no hay, el de turno '' (todos).
@@ -332,7 +358,7 @@ export default function ChecklistView({
     } catch { setMarcasMes([]); }
   };
 
-  useEffect(() => { cargarTareas(); cargarRoles(); cargarCategorias(); cargarBiblioteca(); cargarDeadlines(); }, []);
+  useEffect(() => { cargarTareas(); cargarRoles(); cargarCategorias(); cargarBiblioteca(); cargarDeadlines(); cargarRoleExcludes(); }, []);
   useEffect(() => { cargarMarcas(); cargarMarcasMes(); }, [fecha, branchMarcas]);
 
   // Roles que tienen al menos una tarea creada (para que el líder elija a quién monitorear).
@@ -462,6 +488,7 @@ export default function ChecklistView({
     const roleId = modoMonitoreo ? monitorRol : miRol;
     const roleLabel = modoMonitoreo ? nombreRol(monitorRol) : (currentUserRole || miRol);
     if (!roleId) return;
+    if (estaExcluido(roleId, branchId)) return; // el rol no opera en esta sucursal
     // Agrupar lo visible por (categoría, turno)
     const grupos = new Map<string, { categoria: string; turno: string; tasks: Tarea[] }>();
     tareasVista.forEach(t => {
@@ -483,7 +510,7 @@ export default function ChecklistView({
       notificarChecklistVencido(categoria, pendientes, turno, roleId, roleLabel, branchId);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tareasVista, marcas, deadlines, categorias, fecha, branchMarcas, modoMonitoreo, monitorRol, miRol]);
+  }, [tareasVista, marcas, deadlines, categorias, fecha, branchMarcas, modoMonitoreo, monitorRol, miRol, roleExcludes]);
 
   // Dentro de un tipo, separar las tareas por turno (Mañana / Tarde / Sin turno)
   const porTurno = (lista: Tarea[]): Array<[string, Tarea[]]> => ([
@@ -1054,6 +1081,47 @@ export default function ChecklistView({
             <span className="text-[11px] font-black uppercase tracking-widest text-text-main">Check-Lists creados</span>
             <span className="text-[8px] font-bold uppercase text-text-dim">(todo lo armado, agrupado por tipo y por rol)</span>
           </div>
+
+          {/* Sucursales donde NO aplica cada rol (ej. jefe de cocina NO en Almacen) */}
+          {!isReadOnly && creados.length > 0 && (() => {
+            const rolesUnicos = Array.from(new Set(creados.flatMap(c => c.roles.map(r => r.role)))).sort((a, b) => nombreRol(a).localeCompare(nombreRol(b)));
+            const sucs = branches.filter(b => b.id !== 'all');
+            return (
+              <details className="bg-bg-sidebar border border-border-dim rounded-lg p-4 group">
+                <summary className="flex items-center gap-2 flex-wrap cursor-pointer list-none">
+                  <ChevronRight size={14} className="text-text-dim transition-transform group-open:rotate-90" />
+                  <Users size={14} className="text-amber-500" />
+                  <span className="text-[11px] font-black uppercase tracking-widest text-text-main">Sucursales donde NO aplica un rol</span>
+                  <span className="text-[8px] font-bold uppercase text-text-dim">(tocá una sucursal para excluir ese rol · no recibe check-list ni avisos ahí)</span>
+                </summary>
+                <div className="mt-3 space-y-2">
+                  {rolesUnicos.map(role => (
+                    <div key={role} className="bg-bg-card border border-border-dim rounded px-3 py-2">
+                      <div className="flex items-center gap-2 mb-1.5">
+                        <span className="text-[10px] font-black uppercase text-text-main">{nombreRol(role)}</span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {sucs.map(b => {
+                          const excl = estaExcluido(role, b.id);
+                          return (
+                            <button key={b.id} type="button" onClick={() => toggleExcluir(role, b.id)}
+                              title={excl ? 'Excluida (tocá para incluir)' : 'Aplica (tocá para excluir)'}
+                              className={cn("px-2.5 py-1 rounded text-[9px] font-black uppercase border transition-all flex items-center gap-1",
+                                excl
+                                  ? "bg-red-500/15 text-red-600 border-red-500/40 line-through"
+                                  : "bg-bg-accent text-text-dim border-border-dim hover:border-amber-500/50")}>
+                              {excl && <X size={10} />} {b.name}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                  <p className="text-[8px] font-bold uppercase text-text-dim opacity-70">En rojo = excluida. El rol no opera ahí: esa sucursal no recibe ese check-list ni sus avisos de vencido.</p>
+                </div>
+              </details>
+            );
+          })()}
 
           {creados.length === 0 && (
             <div className="bg-bg-sidebar border border-border-dim rounded-lg p-8 text-center">
