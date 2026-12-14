@@ -218,13 +218,24 @@ export default function ChecklistView({
     return general?.deadline || null;
   };
 
-  // ¿El check-list (categoría, turno) está vencido para la fecha elegida?
+  // ¿El check-list (categoría, turno) está vencido para la fecha elegida? (bloqueo en la UI: exacto)
   const estaVencido = (categoria: string, turno: string): boolean => {
     const tope = horaTope(categoria, turno);
     if (!tope) return false;
     const limite = new Date(`${fecha}T${tope}:00`);
     if (isNaN(limite.getTime())) return false;
     return Date.now() > limite.getTime();
+  };
+
+  // Minutos de gracia antes de AVISAR por mail (el bloqueo en la UI es a la hora exacta).
+  const GRACIA_AVISO_MIN = 20;
+  // ¿Corresponde mandar el aviso de vencido? (pasados los 20 min de la hora tope)
+  const vencidoParaAviso = (categoria: string, turno: string): boolean => {
+    const tope = horaTope(categoria, turno);
+    if (!tope) return false;
+    const limite = new Date(`${fecha}T${tope}:00`);
+    if (isNaN(limite.getTime())) return false;
+    return Date.now() > limite.getTime() + GRACIA_AVISO_MIN * 60 * 1000;
   };
 
   // Guarda/actualiza/borra la hora tope de un (categoría, turno).
@@ -463,7 +474,7 @@ export default function ChecklistView({
     grupos.forEach(({ categoria, turno, tasks }) => {
       const catCfg = categorias.find(c => c.name.toLowerCase() === categoria.toLowerCase());
       if (!catCfg?.notify_on_complete) return;         // solo si este check-list "avisa"
-      if (!estaVencido(categoria, turno)) return;       // aún no venció
+      if (!vencidoParaAviso(categoria, turno)) return;  // aún no pasaron los 20 min de gracia
       const pendientes = tasks.filter(t => !marcas[t.id]?.done);
       if (pendientes.length === 0) return;              // se completó a tiempo, no está vencido
       const key = `${branchId}|${roleId}|${categoria}|${turno}|${fecha}`;
