@@ -22,15 +22,13 @@ where lower(name) = lower('Depósito');
 -- 2) Preguntas al banco (Biblioteca), tipo "Depósito"
 insert into public.checklist_biblioteca (categoria, task, orden)
 select 'Depósito', q.task, q.ord from (values
-  ('Imprimir pedidos de sucursales', 1),
+  ('Todas las sucursales enviaron un pedido? Están impresos ya?', 1),
   ('Verificar funcionamiento de los equipos, para comenzar la jornada', 2),
-  ('Registrar temperatura de todas las cámaras', 3),
-  ('Registrar temperatura de heladeras y freezer', 4),
-  ('Informar inmediatamente cualquier desvío de temperatura', 5),
-  ('Verificar que los productos estén correctamente almacenados, tapados y rotulados con fecha de elaboración y vencimiento', 6),
-  ('Comprobar que no existen productos vencidos o en mal estado', 7),
-  ('Verificar el stock de productos fundamentales para abastecer sucursales', 8),
-  ('Informar inmediatamente los faltantes de mercadería al responsable correspondiente', 9)
+  ('Registrar temperatura de todas las cámaras, heladeras y freezer y comunicar cualquier desvío', 3),
+  ('Verificar que los productos estén correctamente almacenados, tapados y rotulados con fecha de elaboración y vencimiento', 4),
+  ('Comprobar que no existen productos vencidos o en mal estado', 5),
+  ('Verificar el stock de productos fundamentales para abastecer sucursales', 6),
+  ('Informar inmediatamente los faltantes de mercadería al responsable correspondiente', 7)
 ) as q(task, ord)
 on conflict (categoria, task) do nothing;
 
@@ -39,11 +37,9 @@ with
 r as (select id as role from public.roles_config where name ilike '%encargado%dep%' order by length(name) limit 1),
 b as (select id::text as branch_id from public.branches where name ilike '%almacen%' order by length(name) limit 1),
 preg(task) as (values
-  ('Imprimir pedidos de sucursales'),
+  ('Todas las sucursales enviaron un pedido? Están impresos ya?'),
   ('Verificar funcionamiento de los equipos, para comenzar la jornada'),
-  ('Registrar temperatura de todas las cámaras'),
-  ('Registrar temperatura de heladeras y freezer'),
-  ('Informar inmediatamente cualquier desvío de temperatura'),
+  ('Registrar temperatura de todas las cámaras, heladeras y freezer y comunicar cualquier desvío'),
   ('Verificar que los productos estén correctamente almacenados, tapados y rotulados con fecha de elaboración y vencimiento'),
   ('Comprobar que no existen productos vencidos o en mal estado'),
   ('Verificar el stock de productos fundamentales para abastecer sucursales'),
