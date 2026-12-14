@@ -14,14 +14,14 @@
 
 -- 1) Tipo "Depósito" (si no existe) + que avise al líder
 insert into public.checklist_categorias (name, sort_order, active, notify_on_complete)
-select 'Depósito', coalesce((select max(sort_order) from public.checklist_categorias), 0) + 1, true, true
-where not exists (select 1 from public.checklist_categorias where lower(name) = lower('Depósito'));
+select 'Apertura Depósito', coalesce((select max(sort_order) from public.checklist_categorias), 0) + 1, true, true
+where not exists (select 1 from public.checklist_categorias where lower(name) = lower('Apertura Depósito'));
 update public.checklist_categorias set active = true, notify_on_complete = true
-where lower(name) = lower('Depósito');
+where lower(name) = lower('Apertura Depósito');
 
 -- 2) Preguntas al banco (Biblioteca), tipo "Depósito"
 insert into public.checklist_biblioteca (categoria, task, orden)
-select 'Depósito', q.task, q.ord from (values
+select 'Apertura Depósito', q.task, q.ord from (values
   ('Todas las sucursales enviaron un pedido? Están impresos ya?', 1),
   ('Verificar funcionamiento de los equipos, para comenzar la jornada', 2),
   ('Registrar temperatura de todas las cámaras, heladeras y freezer y comunicar cualquier desvío', 3),
@@ -46,7 +46,7 @@ preg(task) as (values
   ('Informar inmediatamente los faltantes de mercadería al responsable correspondiente')
 )
 insert into public.checklist_tasks (id, role, branch_id, task, tipo, turno, time, categoria, weekday, created_by, created_at)
-select gen_random_uuid()::text, r.role, b.branch_id, p.task, 'diaria', 'Mañana', '08:00', 'Depósito', wd.weekday, 'Carga inicial', now()
+select gen_random_uuid()::text, r.role, b.branch_id, p.task, 'diaria', 'Mañana', '08:00', 'Apertura Depósito', wd.weekday, 'Carga inicial', now()
 from r cross join b cross join preg p cross join generate_series(0,6) as wd(weekday)
 where not exists (
   select 1 from public.checklist_tasks t
@@ -56,7 +56,7 @@ where not exists (
 
 -- 4) Hora tope 08:00 (vencido pasada esa hora; el aviso llega 20 min después)
 insert into public.checklist_deadlines (categoria, turno, deadline)
-values ('Depósito', 'Mañana', '08:00')
+values ('Apertura Depósito', 'Mañana', '08:00')
 on conflict (categoria, turno) do update set deadline = excluded.deadline;
 
 -- 5) Aviso al líder (Líder de Cocina y Depósito) cuando se complete o venza

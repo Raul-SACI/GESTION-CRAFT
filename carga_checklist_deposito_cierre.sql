@@ -10,12 +10,12 @@
 
 -- 1) Asegurar el tipo "Depósito" (si no existe) + que avise
 insert into public.checklist_categorias (name, sort_order, active, notify_on_complete)
-select 'Depósito', coalesce((select max(sort_order) from public.checklist_categorias), 0) + 1, true, true
-where not exists (select 1 from public.checklist_categorias where lower(name) = lower('Depósito'));
+select 'Cierre Depósito', coalesce((select max(sort_order) from public.checklist_categorias), 0) + 1, true, true
+where not exists (select 1 from public.checklist_categorias where lower(name) = lower('Cierre Depósito'));
 
 -- 2) Preguntas de cierre al banco (Biblioteca), tipo "Depósito"
 insert into public.checklist_biblioteca (categoria, task, orden)
-select 'Depósito', q.task, q.ord from (values
+select 'Cierre Depósito', q.task, q.ord from (values
   ('Verificar que los pedidos de sucursales se enviaron correctamente', 101),
   ('Confirmar que no quedan pedidos pendientes de entrega', 102),
   ('Registrar faltantes o errores en remitos internos', 103),
@@ -50,7 +50,7 @@ preg(task) as (values
   ('Verificar que todos los equipos queden apagados')
 )
 insert into public.checklist_tasks (id, role, branch_id, task, tipo, turno, time, categoria, weekday, created_by, created_at)
-select gen_random_uuid()::text, r.role, b.branch_id, p.task, 'diaria', 'Tarde', '17:00', 'Depósito', wd.weekday, 'Carga inicial', now()
+select gen_random_uuid()::text, r.role, b.branch_id, p.task, 'diaria', 'Tarde', '17:00', 'Cierre Depósito', wd.weekday, 'Carga inicial', now()
 from r cross join b cross join preg p cross join generate_series(0,6) as wd(weekday)
 where not exists (
   select 1 from public.checklist_tasks t
@@ -60,7 +60,7 @@ where not exists (
 
 -- 4) Hora tope del cierre (turno Tarde)
 insert into public.checklist_deadlines (categoria, turno, deadline)
-values ('Depósito', 'Tarde', '17:00')
+values ('Cierre Depósito', 'Tarde', '17:00')
 on conflict (categoria, turno) do update set deadline = excluded.deadline;
 
 notify pgrst, 'reload schema';
