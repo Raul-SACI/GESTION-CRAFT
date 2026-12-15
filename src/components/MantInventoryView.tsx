@@ -226,11 +226,14 @@ export default function MantInventoryView() {
     filtered.forEach(a => { const k = a.branch || 'Sin sucursal'; (byBranch[k] = byBranch[k] || []).push(a); });
     const branchKeys = Object.keys(byBranch).sort((x, y) => x.localeCompare(y));
 
+    // Registro de qué sucursal(es) aparecen en cada hoja (una sucursal puede ocupar varias)
+    const pageBranches: Record<number, Set<string>> = {};
     let y = 26;
     branchKeys.forEach(bk => {
       const rows = sorted(byBranch[bk]);
       if (y > pageH - 30) { doc.addPage(); y = 16; }
-      doc.setFontSize(11);
+      const startPage = doc.getNumberOfPages();
+      doc.setFontSize(11); doc.setTextColor(0);
       doc.text(`${bk}  —  ${rows.length} bien(es)`, 14, y);
       autoTable(doc, {
         startY: y + 2,
@@ -239,19 +242,23 @@ export default function MantInventoryView() {
         styles: { fontSize: 8, cellPadding: 2 },
         headStyles: { fillColor: [193, 18, 31] },
         columnStyles: { 5: { cellWidth: 20, halign: 'center' }, 6: { cellWidth: 48 } },
-        margin: { left: 14, right: 14 },
+        margin: { left: 14, right: 14, bottom: 14 },
       });
+      const endPage = doc.getNumberOfPages();
+      for (let p = startPage; p <= endPage; p++) { (pageBranches[p] = pageBranches[p] || new Set()).add(bk); }
       y = (doc as any).lastAutoTable.finalY + 8;
     });
     if (branchKeys.length === 0) { doc.setFontSize(10); doc.text('No hay bienes para los filtros seleccionados.', 14, y); }
 
-    // Número de hoja en el pie de cada página
+    // Pie de cada hoja: sucursal(es) a la izquierda y número de hoja a la derecha
     const pageW = doc.internal.pageSize.getWidth();
     const total = doc.getNumberOfPages();
     for (let i = 1; i <= total; i++) {
       doc.setPage(i);
       doc.setFontSize(8);
       doc.setTextColor(120);
+      const names = pageBranches[i] ? Array.from(pageBranches[i]).join(' · ') : (fBranch || '');
+      if (names) doc.text(names, 14, pageH - 8);
       doc.text(`Página ${i} de ${total}`, pageW - 14, pageH - 8, { align: 'right' });
     }
     doc.setTextColor(0);
