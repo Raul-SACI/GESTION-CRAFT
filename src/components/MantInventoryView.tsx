@@ -4,8 +4,11 @@
  */
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { motion } from 'motion/react';
-import { Loader2, Plus, Search, Trash2, Pencil, QrCode, X, Package, Wrench } from 'lucide-react';
+import { Loader2, Plus, Search, Trash2, Pencil, QrCode, X, Package, Wrench, FileSpreadsheet, FileText } from 'lucide-react';
 import QRCode from 'qrcode';
+import jsPDF from 'jspdf';
+import autoTable from 'jspdf-autotable';
+import * as XLSX from 'xlsx';
 import { supabaseMant } from '../lib/supabase';
 import { cn } from '../lib/utils';
 
@@ -183,6 +186,67 @@ export default function MantInventoryView() {
     }
   };
 
+  // ── Exportar para control de existencia física (respeta los filtros aplicados) ──
+  const sorted = (list: Asset[]) => list.slice().sort((x, y) =>
+    (x.branch || '').localeCompare(y.branch || '') ||
+    (x.location || '').localeCompare(y.location || '') ||
+    (x.name || '').localeCompare(y.name || ''));
+  const marcaModelo = (a: Asset) => [a.asset_brand, a.asset_model].filter(Boolean).join(' / ') || '-';
+  const sufijo = () => (fBranch || 'todas').toLowerCase().replace(/[^a-z0-9]+/gi, '_').replace(/^_|_$/g, '');
+  const fechaHoy = () => new Date().toLocaleDateString('es-AR');
+
+  const exportExcel = () => {
+    const rows = sorted(filtered);
+    const aoa: any[][] = [
+      ['INVENTARIO DE BIENES · CONTROL DE EXISTENCIA' + (fBranch ? ` · ${fBranch}` : ' · TODAS LAS SEDES')],
+      [`Generado: ${fechaHoy()}  ·  ${rows.length} bien(es)`],
+      [],
+      ['Sucursal', 'Ubicación', 'Nombre', 'Categoría', 'Marca / Modelo', 'N° Serie', 'Estado', 'Presente (Sí/No)', 'Observaciones'],
+    ];
+    rows.forEach(a => aoa.push([
+      a.branch || '', a.location || '', a.name || '', a.category || '', marcaModelo(a),
+      a.asset_serial || '', a.inactive ? 'Inactivo' : 'Activo', '', '',
+    ]));
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    ws['!cols'] = [{ wch: 18 }, { wch: 20 }, { wch: 30 }, { wch: 16 }, { wch: 22 }, { wch: 16 }, { wch: 10 }, { wch: 14 }, { wch: 32 }];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Inventario');
+    XLSX.writeFile(wb, `inventario_${sufijo()}.xlsx`);
+  };
+
+  const exportPDF = () => {
+    const doc = new jsPDF({ orientation: 'landscape' });
+    const pageH = doc.internal.pageSize.getHeight();
+    doc.setFontSize(14);
+    doc.text('Inventario de bienes — Control de existencia' + (fBranch ? ` · ${fBranch}` : ''), 14, 14);
+    doc.setFontSize(9);
+    doc.text(`${filtered.length} bien(es)  ·  ${fechaHoy()}  ·  Marcá presente/ausente al recorrer la sucursal`, 14, 20);
+
+    const byBranch: Record<string, Asset[]> = {};
+    filtered.forEach(a => { const k = a.branch || 'Sin sucursal'; (byBranch[k] = byBranch[k] || []).push(a); });
+    const branchKeys = Object.keys(byBranch).sort((x, y) => x.localeCompare(y));
+
+    let y = 26;
+    branchKeys.forEach(bk => {
+      const rows = sorted(byBranch[bk]);
+      if (y > pageH - 30) { doc.addPage(); y = 16; }
+      doc.setFontSize(11);
+      doc.text(`${bk}  —  ${rows.length} bien(es)`, 14, y);
+      autoTable(doc, {
+        startY: y + 2,
+        head: [['Ubicación', 'Nombre', 'Categoría', 'Marca / Modelo', 'N° Serie', 'Presente', 'Observaciones']],
+        body: rows.map(a => [a.location || '-', a.name || '', a.category || '', marcaModelo(a), a.asset_serial || '-', '', '']),
+        styles: { fontSize: 8, cellPadding: 2 },
+        headStyles: { fillColor: [193, 18, 31] },
+        columnStyles: { 5: { cellWidth: 20, halign: 'center' }, 6: { cellWidth: 48 } },
+        margin: { left: 14, right: 14 },
+      });
+      y = (doc as any).lastAutoTable.finalY + 8;
+    });
+    if (branchKeys.length === 0) { doc.setFontSize(10); doc.text('No hay bienes para los filtros seleccionados.', 14, y); }
+    doc.save(`inventario_${sufijo()}.pdf`);
+  };
+
   if (loading) return <div className="py-24 flex justify-center"><Loader2 size={28} className="animate-spin text-brand-500" /></div>;
   if (error) return (
     <div className="bg-red-500/10 border border-red-500/30 rounded-xl p-6 text-center">
@@ -228,6 +292,14 @@ export default function MantInventoryView() {
             <option value="inactivo">Inactivos</option>
           </select>
         </div>
+        <button onClick={exportExcel} disabled={filtered.length === 0} title="Descargar lista en Excel"
+          className="bg-bg-accent border border-border-dim text-text-main px-4 py-2.5 rounded text-[10px] font-black uppercase tracking-widest hover:border-emerald-500/50 transition-all flex items-center gap-2 disabled:opacity-40">
+          <FileSpreadsheet size={13} /> Excel
+        </button>
+        <button onClick={exportPDF} disabled={filtered.length === 0} title="Imprimir lista por sucursal en PDF"
+          className="bg-bg-accent border border-border-dim text-text-main px-4 py-2.5 rounded text-[10px] font-black uppercase tracking-widest hover:border-brand-500/50 transition-all flex items-center gap-2 disabled:opacity-40">
+          <FileText size={13} /> PDF
+        </button>
         <button onClick={() => setEditing(emptyForm(branches[0] || ''))}
           className="bg-brand-500 text-white px-4 py-2.5 rounded text-[10px] font-black uppercase tracking-widest hover:bg-brand-600 transition-all flex items-center gap-2">
           <Plus size={14} /> Nuevo activo
