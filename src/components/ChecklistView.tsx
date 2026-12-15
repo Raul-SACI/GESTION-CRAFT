@@ -12,7 +12,7 @@
  */
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { motion } from 'motion/react';
-import { CheckSquare, Plus, Trash2, Clock, Calendar, ListChecks, Check, X, Users, Bell, ChevronRight, Search } from 'lucide-react';
+import { CheckSquare, Plus, Trash2, Clock, Calendar, ListChecks, Check, X, Users, Bell, ChevronRight, Search, Pencil } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { supabase } from '../lib/supabase';
 import { Branch } from '../types';
@@ -585,6 +585,29 @@ export default function ChecklistView({
     if (error) { alert('Error al eliminar: ' + error.message); return; }
     await cargarTareas();
   };
+
+  // Borra una tarea puntual del check-list creado (todas sus filas: días/turnos/sucursales).
+  const borrarTareaCreado = async (tipo: string, role: string, task: string) => {
+    if (!window.confirm(`¿Eliminar esta tarea del check-list de ${nombreRol(role)}?\n\n"${task}"`)) return;
+    const { error } = await supabase.from('checklist_tasks').delete().eq('role', role).eq('categoria', tipo).eq('task', task);
+    if (error) { alert('Error al eliminar: ' + error.message); return; }
+    await cargarTareas();
+  };
+
+  // Renombra un tipo de check-list en todas las tablas que lo referencian.
+  const renombrarTipo = async (tipo: string, label: string) => {
+    const nuevo = window.prompt(`Nuevo nombre para el check-list "${label}":`, label)?.trim();
+    if (!nuevo || nuevo.toLowerCase() === label.toLowerCase()) return;
+    try {
+      await supabase.from('checklist_categorias').update({ name: nuevo }).ilike('name', tipo);
+      await supabase.from('checklist_tasks').update({ categoria: nuevo }).ilike('categoria', tipo);
+      await supabase.from('checklist_biblioteca').update({ categoria: nuevo }).ilike('categoria', tipo);
+      await supabase.from('checklist_deadlines').update({ categoria: nuevo }).ilike('categoria', tipo);
+      await Promise.all([cargarTareas(), cargarCategorias(), cargarBiblioteca(), cargarDeadlines()]);
+    } catch (e: any) {
+      alert('Error al renombrar: ' + (e.message || e));
+    }
+  };
   const rolesDestinoLabel = useMemo(() =>
     rolesDestino.map(nombreRol).join(', ') || '—',
     [rolesDisponibles, rolesDestino]);
@@ -1134,6 +1157,12 @@ export default function ChecklistView({
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-violet-500">●</span>
                 <h3 className="text-[12px] font-black uppercase tracking-widest text-text-main">Check-List de {label}</h3>
+                {!isReadOnly && (
+                  <button type="button" onClick={() => renombrarTipo(tipo, label)}
+                    className="text-text-dim hover:text-brand-500 shrink-0" title="Renombrar este check-list">
+                    <Pencil size={13} />
+                  </button>
+                )}
                 <span className="text-[8px] font-black uppercase text-text-dim">{roles.length} rol(es) · {totalPreg} preguntas</span>
               </div>
 
@@ -1188,6 +1217,12 @@ export default function ChecklistView({
                                     <span key={tu} className="text-[7px] font-black uppercase bg-amber-500/15 text-amber-600 border border-amber-500/30 rounded px-1.5 py-0.5">{tu}</span>
                                   ))}
                                 </span>
+                              )}
+                              {!isReadOnly && (
+                                <button type="button" onClick={() => borrarTareaCreado(tipo, role, p.task)}
+                                  className="text-text-dim hover:text-red-500 shrink-0 mt-0.5" title="Eliminar esta tarea">
+                                  <Trash2 size={12} />
+                                </button>
                               )}
                             </div>
                           ))}
