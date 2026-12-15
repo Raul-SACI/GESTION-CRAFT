@@ -244,6 +244,18 @@ export default function MantInventoryView() {
       y = (doc as any).lastAutoTable.finalY + 8;
     });
     if (branchKeys.length === 0) { doc.setFontSize(10); doc.text('No hay bienes para los filtros seleccionados.', 14, y); }
+
+    // Número de hoja en el pie de cada página
+    const pageW = doc.internal.pageSize.getWidth();
+    const total = doc.getNumberOfPages();
+    for (let i = 1; i <= total; i++) {
+      doc.setPage(i);
+      doc.setFontSize(8);
+      doc.setTextColor(120);
+      doc.text(`Página ${i} de ${total}`, pageW - 14, pageH - 8, { align: 'right' });
+    }
+    doc.setTextColor(0);
+
     doc.save(`inventario_${sufijo()}.pdf`);
   };
 
