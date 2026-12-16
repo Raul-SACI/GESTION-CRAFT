@@ -42,7 +42,7 @@ export default function LiderBibliotecaView({
   const [preguntas, setPreguntas] = useState<Pregunta[]>([]);
   const [nuevaPregCat, setNuevaPregCat] = useState('');
   const [nuevaPregunta, setNuevaPregunta] = useState('');
-  const [editPreg, setEditPreg] = useState<{ id: number; task: string } | null>(null);
+  const [editPreg, setEditPreg] = useState<{ id: number; task: string; categoria: string } | null>(null);
 
   // Importación desde Excel
   const [importFileName, setImportFileName] = useState('');
@@ -146,8 +146,15 @@ export default function LiderBibliotecaView({
   const guardarPregunta = async () => {
     if (!editPreg) return;
     const task = editPreg.task.trim();
-    if (!task) return;
-    const { error } = await supabase.from('checklist_biblioteca').update({ task }).eq('id', editPreg.id);
+    const categoria = (editPreg.categoria || '').trim();
+    if (!task || !categoria) return;
+    const original = preguntas.find(p => p.id === editPreg.id);
+    const patch: any = { task, categoria };
+    // Si se cambió de tipo, la mando al final de ese tipo.
+    if (original && original.categoria !== categoria) {
+      patch.orden = preguntas.filter(p => p.categoria === categoria).reduce((m, p) => Math.max(m, p.orden), 0) + 1;
+    }
+    const { error } = await supabase.from('checklist_biblioteca').update(patch).eq('id', editPreg.id);
     if (error) { alert('Error: ' + error.message); return; }
     setEditPreg(null);
     await cargarPreguntas();
@@ -476,6 +483,15 @@ export default function LiderBibliotecaView({
                   <div key={p.id} className="flex items-center gap-2 bg-bg-card border border-border-dim rounded px-3 py-1.5">
                     {editPreg?.id === p.id ? (
                       <>
+                        <select
+                          value={editPreg.categoria}
+                          onChange={e => setEditPreg({ ...editPreg, categoria: e.target.value })}
+                          title="Tipo de check-list"
+                          className="shrink-0 bg-bg-accent border border-brand-500 rounded px-2 py-1 text-[10px] font-black uppercase text-text-main outline-none cursor-pointer"
+                        >
+                          {[...(categorias.some(c => c.name === editPreg.categoria) ? [] : [editPreg.categoria]), ...categorias.map(c => c.name)]
+                            .map(name => <option key={name} value={name}>{name}</option>)}
+                        </select>
                         <input
                           type="text"
                           value={editPreg.task}
@@ -492,7 +508,7 @@ export default function LiderBibliotecaView({
                         <span className="flex-1 text-[11px] font-bold text-text-main">{p.task}</span>
                         {!isReadOnly && (
                           <div className="flex items-center gap-2 shrink-0">
-                            <button onClick={() => setEditPreg({ id: p.id, task: p.task })} className="text-text-dim hover:text-brand-500" title="Editar"><Edit2 size={13} /></button>
+                            <button onClick={() => setEditPreg({ id: p.id, task: p.task, categoria: p.categoria })} className="text-text-dim hover:text-brand-500" title="Editar"><Edit2 size={13} /></button>
                             <button onClick={() => borrarPregunta(p)} className="text-text-dim hover:text-red-500" title="Eliminar"><Trash2 size={13} /></button>
                           </div>
                         )}
