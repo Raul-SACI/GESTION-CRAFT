@@ -808,7 +808,7 @@ export default function ChecklistView({
     if (!puedeArmar) return;
     if (rolesDestino.length === 0) { alert('Elegí al menos un rol para el que armás el check-list.'); return; }
     // Preguntas elegidas del banco (sólo las del tipo de check-list seleccionado)
-    const elegidas = biblioteca.filter(p => preguntasSel.has(p.id) && p.categoria === nuevaCategoria);
+    const elegidas = biblioteca.filter(p => preguntasSel.has(p.id) && (p.categoria || '').trim().toLowerCase() === (nuevaCategoria || '').trim().toLowerCase());
     if (elegidas.length === 0) { alert('Elegí al menos una pregunta del banco. Para cargar preguntas nuevas, usá la pestaña Biblioteca.'); return; }
     if (nuevoTipo === 'diaria' && nuevosDias.length === 0) { alert('Elegí al menos un día de la semana.'); return; }
     // Sucursales destino: 'all' (o vacío) = una sola fila para todas; si no, una por cada sucursal
@@ -1311,7 +1311,7 @@ export default function ChecklistView({
 
             {/* Paso 2: elegir las preguntas del banco (filtradas por tipo) */}
             {(() => {
-              const delTipo = biblioteca.filter(p => p.categoria === nuevaCategoria);
+              const delTipo = biblioteca.filter(p => (p.categoria || '').trim().toLowerCase() === (nuevaCategoria || '').trim().toLowerCase());
               const q = busquedaPreg.trim().toLowerCase();
               const visibles = q ? delTipo.filter(p => p.task.toLowerCase().includes(q)) : delTipo;
               return (
