@@ -1106,8 +1106,12 @@ export default function ChecklistView({
           </div>
 
           {/* Sucursales donde NO aplica cada rol (ej. jefe de cocina NO en Almacen) */}
-          {!isReadOnly && creados.length > 0 && (() => {
-            const rolesUnicos = Array.from(new Set(creados.flatMap(c => c.roles.map(r => r.role)))).sort((a, b) => nombreRol(a).localeCompare(nombreRol(b)));
+          {!isReadOnly && (rolesDisponibles.length > 0 || creados.length > 0) && (() => {
+            // Todos los roles operativos (aunque todavía no tengan check-list armado) + los armados.
+            const rolesUnicos = Array.from(new Set([
+              ...rolesDisponibles.map(r => r.id),
+              ...creados.flatMap(c => c.roles.map(r => r.role)),
+            ])).sort((a, b) => nombreRol(a).localeCompare(nombreRol(b)));
             const sucs = branches.filter(b => b.id !== 'all');
             return (
               <details className="bg-bg-sidebar border border-border-dim rounded-lg p-4 group">
