@@ -398,6 +398,13 @@ export default function ChecklistView({
   };
 
   useEffect(() => { cargarTareas(); cargarRoles(); cargarCategorias(); cargarBiblioteca(); cargarDeadlines(); cargarRoleExcludes(); cargarRoleLinks(); }, []);
+  // Al entrar a Armar/Creados, refrescar tipos/banco/tareas (pueden haberse creado en Biblioteca).
+  useEffect(() => {
+    if (activeTab === 'armar' || activeTab === 'creados') {
+      cargarCategorias(); cargarBiblioteca(); cargarTareas(); cargarDeadlines(); cargarRoleExcludes(); cargarRoleLinks();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab]);
   useEffect(() => { cargarMarcas(); cargarMarcasMes(); }, [fecha, branchMarcas]);
 
   // Roles que tienen al menos una tarea creada (para que el líder elija a quién monitorear).
