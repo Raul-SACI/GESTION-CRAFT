@@ -107,6 +107,7 @@ export default function ChecklistView({
   const [deadlines, setDeadlines] = useState<Deadline[]>([]);
   // Exclusiones rol → sucursal (dónde NO opera un rol). No se avisa por esas combinaciones.
   const [roleExcludes, setRoleExcludes] = useState<{ id: number; role: string; branch_id: string }[]>([]);
+  const [roleLinks, setRoleLinks] = useState<{ grupo: string; role: string }[]>([]);
   // Avisos de vencido ya disparados en esta sesión (evita reenvíos; el server igual deduplica).
   const vencidosAvisados = useRef<Set<string>>(new Set());
   // Rol para el que se están armando las tareas (lo elige quien administra)
@@ -220,6 +221,44 @@ export default function ChecklistView({
   // ¿El rol NO opera en esa sucursal? (está excluido)
   const estaExcluido = (role: string, branchId: string) =>
     roleExcludes.some(e => e.role === role && e.branch_id === branchId);
+
+  // ─── Roles que COMPARTEN check-list (si uno completa, cuenta para todos) ───
+  const cargarRoleLinks = async () => {
+    try {
+      const { data } = await supabase.from('checklist_role_links').select('grupo, role').limit(5000);
+      setRoleLinks((data as { grupo: string; role: string }[]) || []);
+    } catch { setRoleLinks([]); }
+  };
+  const grupoDeRol = (role: string) => roleLinks.find(l => l.role === role)?.grupo || role;
+  const estaEnGrupo = (role: string) => roleLinks.some(l => l.role === role);
+  const toggleLink = async (role: string) => {
+    if (isReadOnly) return;
+    try {
+      if (estaEnGrupo(role)) {
+        await supabase.from('checklist_role_links').delete().eq('grupo', 'operativos').eq('role', role);
+      } else {
+        await supabase.from('checklist_role_links').insert({ grupo: 'operativos', role });
+      }
+      await cargarRoleLinks();
+    } catch (e: any) { alert('Error al guardar el grupo: ' + (e?.message || e)); }
+  };
+  // Clave lógica de una tarea para compartir "hecho" entre roles del mismo grupo.
+  const claveLogica = (t: Tarea) =>
+    `${grupoDeRol(t.role)}|${(t.categoria || 'General').trim().toLowerCase()}|${t.turno || ''}|${(t.task || '').trim().toLowerCase()}`;
+  // Conjunto de claves lógicas ya completadas en la sucursal/fecha actual (según `marcas`).
+  const doneLogicos = useMemo(() => {
+    const s = new Set<string>();
+    const byId = new Map(tareas.map(t => [t.id, t]));
+    Object.entries(marcas).forEach(([taskId, m]) => {
+      if (!m?.done) return;
+      const t = byId.get(taskId);
+      if (t) s.add(claveLogica(t));
+    });
+    return s;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [marcas, tareas, roleLinks]);
+  // ¿La tarea está hecha, por sí misma o por un rol del mismo grupo?
+  const hechaCompartida = (t: Tarea) => !!marcas[t.id]?.done || doneLogicos.has(claveLogica(t));
   // Alterna la exclusión de un (rol, sucursal).
   const toggleExcluir = async (role: string, branchId: string) => {
     if (isReadOnly) return;
@@ -358,7 +397,7 @@ export default function ChecklistView({
     } catch { setMarcasMes([]); }
   };
 
-  useEffect(() => { cargarTareas(); cargarRoles(); cargarCategorias(); cargarBiblioteca(); cargarDeadlines(); cargarRoleExcludes(); }, []);
+  useEffect(() => { cargarTareas(); cargarRoles(); cargarCategorias(); cargarBiblioteca(); cargarDeadlines(); cargarRoleExcludes(); cargarRoleLinks(); }, []);
   useEffect(() => { cargarMarcas(); cargarMarcasMes(); }, [fecha, branchMarcas]);
 
   // Roles que tienen al menos una tarea creada (para que el líder elija a quién monitorear).
@@ -502,15 +541,15 @@ export default function ChecklistView({
       const catCfg = categorias.find(c => c.name.toLowerCase() === categoria.toLowerCase());
       if (!catCfg?.notify_on_complete) return;         // solo si este check-list "avisa"
       if (!vencidoParaAviso(categoria, turno)) return;  // aún no pasaron los 20 min de gracia
-      const pendientes = tasks.filter(t => !marcas[t.id]?.done);
-      if (pendientes.length === 0) return;              // se completó a tiempo, no está vencido
+      const pendientes = tasks.filter(t => !hechaCompartida(t));
+      if (pendientes.length === 0) return;              // se completó a tiempo (por este rol o uno del grupo)
       const key = `${branchId}|${roleId}|${categoria}|${turno}|${fecha}`;
       if (vencidosAvisados.current.has(key)) return;
       vencidosAvisados.current.add(key);
       notificarChecklistVencido(categoria, pendientes, turno, roleId, roleLabel, branchId);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tareasVista, marcas, deadlines, categorias, fecha, branchMarcas, modoMonitoreo, monitorRol, miRol, roleExcludes]);
+  }, [tareasVista, marcas, deadlines, categorias, fecha, branchMarcas, modoMonitoreo, monitorRol, miRol, roleExcludes, roleLinks, tareas]);
 
   // Dentro de un tipo, separar las tareas por turno (Mañana / Tarde / Sin turno)
   const porTurno = (lista: Tarea[]): Array<[string, Tarea[]]> => ([
@@ -646,7 +685,7 @@ export default function ChecklistView({
   // Fila de una tarea diaria en la vista de marcado (reutilizable para cada grupo/categoría)
   const filaDiaria = (t: Tarea) => {
     const marca = marcas[t.id];
-    const hecha = marca?.done;
+    const hecha = hechaCompartida(t); // hecho por este rol o por otro rol del mismo grupo
     const tope = horaTope(t.categoria || 'General', t.turno || '');
     const vencido = !hecha && estaVencido(t.categoria || 'General', t.turno || '');
     return (
@@ -870,7 +909,7 @@ export default function ChecklistView({
     await cargarTareas();
   };
 
-  const cumplidas = tareasVista.filter(t => marcas[t.id]?.done).length;
+  const cumplidas = tareasVista.filter(t => hechaCompartida(t)).length;
   const totalHoy = tareasVista.length;
   const pct = totalHoy > 0 ? Math.round((cumplidas / totalHoy) * 100) : 0;
 
@@ -1149,6 +1188,36 @@ export default function ChecklistView({
               </details>
             );
           })()}
+
+          {/* Roles que comparten check-list (si uno lo completa, cuenta para todos) */}
+          {!isReadOnly && rolesDisponibles.length > 0 && (
+            <details className="bg-bg-sidebar border border-border-dim rounded-lg p-4 group">
+              <summary className="flex items-center gap-2 flex-wrap cursor-pointer list-none">
+                <ChevronRight size={14} className="text-text-dim transition-transform group-open:rotate-90" />
+                <Users size={14} className="text-emerald-500" />
+                <span className="text-[11px] font-black uppercase tracking-widest text-text-main">Roles que comparten check-list</span>
+                <span className="text-[8px] font-bold uppercase text-text-dim">(ej. el cajero reemplaza al encargado · si uno lo completa, cuenta para todos en esa sucursal)</span>
+              </summary>
+              <div className="mt-3 space-y-2">
+                <div className="flex flex-wrap gap-1.5">
+                  {rolesDisponibles.map(r => {
+                    const on = estaEnGrupo(r.id);
+                    return (
+                      <button key={r.id} type="button" onClick={() => toggleLink(r.id)}
+                        title={on ? 'Comparte check-list (tocá para quitar)' : 'No comparte (tocá para agregar)'}
+                        className={cn("px-2.5 py-1 rounded text-[9px] font-black uppercase border transition-all flex items-center gap-1",
+                          on
+                            ? "bg-emerald-500/15 text-emerald-600 border-emerald-500/40"
+                            : "bg-bg-accent text-text-dim border-border-dim hover:border-emerald-500/50")}>
+                        {on && <Check size={10} />} {r.name}
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="text-[8px] font-bold uppercase text-text-dim opacity-70">En verde = comparten el mismo check-list. Si uno completa una tarea, queda completada para todos en la misma sucursal (y no dispara el aviso de vencido al otro).</p>
+              </div>
+            </details>
+          )}
 
           {creados.length === 0 && (
             <div className="bg-bg-sidebar border border-border-dim rounded-lg p-8 text-center">

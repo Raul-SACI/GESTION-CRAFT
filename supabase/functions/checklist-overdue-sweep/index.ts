@@ -54,11 +54,12 @@ Deno.serve(async (req) => {
     const sb = createClient(SB_URL, SB_SERVICE);
 
     // Cargar todo lo necesario (service role; ignora RLS).
-    const [{ data: deadlines }, { data: cats }, { data: brs }, { data: excl }] = await Promise.all([
+    const [{ data: deadlines }, { data: cats }, { data: brs }, { data: excl }, { data: links }] = await Promise.all([
       sb.from("checklist_deadlines").select("categoria, turno, deadline").limit(5000),
       sb.from("checklist_categorias").select("name, notify_on_complete").limit(5000),
       sb.from("branches").select("id, name").limit(5000),
       sb.from("checklist_role_branch_excludes").select("role, branch_id").limit(20000),
+      sb.from("checklist_role_links").select("grupo, role").limit(5000),
     ]);
     if (!deadlines || deadlines.length === 0) return json({ ok: true, enviados: 0, motivo: "sin_deadlines" });
 
@@ -67,6 +68,10 @@ Deno.serve(async (req) => {
     const branches = (brs ?? []).filter((b: any) => b && b.id);
     // Exclusiones rol → sucursal (el rol no opera en esa sucursal).
     const excluidos = new Set((excl ?? []).map((e: any) => `${e.role}|${e.branch_id}`));
+    // Grupos de roles que COMPARTEN check-list: si uno completa, cuenta para todos.
+    const grupoDe = new Map<string, string>();
+    (links ?? []).forEach((l: any) => grupoDe.set(l.role, l.grupo));
+    const grupo = (role: string) => grupoDe.get(role) || role;
 
     // Tareas diarias de HOY (del día de la semana local).
     const { data: tareasHoy } = await sb.from("checklist_tasks")
@@ -77,6 +82,15 @@ Deno.serve(async (req) => {
     const { data: marcasHoy } = await sb.from("checklist_marks")
       .select("task_id, branch_id, done").eq("date", ymd).limit(50000);
     const doneSet = new Set((marcasHoy ?? []).filter((m: any) => m.done).map((m: any) => `${m.task_id}|${m.branch_id}`));
+    // "Hecho" lógico compartido entre roles del mismo grupo (misma sucursal/tipo/turno/pregunta).
+    const tareaById = new Map((tareasHoy as any[]).map((t) => [t.id, t]));
+    const doneLogico = new Set<string>();
+    (marcasHoy ?? []).forEach((m: any) => {
+      if (!m.done) return;
+      const t = tareaById.get(m.task_id);
+      if (!t) return;
+      doneLogico.add(`${grupo(t.role)}|${m.branch_id}|${norm(t.categoria || "General")}|${t.turno || ""}|${norm(t.task)}`);
+    });
 
     const notifyUrl = `${SB_URL}/functions/v1/notify-checklist`;
     const enviar = async (payload: Record<string, unknown>) => {
@@ -126,8 +140,9 @@ Deno.serve(async (req) => {
           const aplican = tareasRol.filter((t) => !t.branch_id || t.branch_id === "all" || t.branch_id === b.id);
           if (aplican.length === 0) continue;
           const pendientes = aplican.filter((t) =>
-            !doneSet.has(`${t.id}|${b.id}`) && !doneSet.has(`${t.id}|all`));
-          if (pendientes.length === 0) continue; // se completó a tiempo
+            !doneSet.has(`${t.id}|${b.id}`) && !doneSet.has(`${t.id}|all`) &&
+            !doneLogico.has(`${grupo(t.role)}|${b.id}|${norm(t.categoria || "General")}|${t.turno || ""}|${norm(t.task)}`));
+          if (pendientes.length === 0) continue; // se completó a tiempo (por este rol o uno del grupo)
 
           const res = await enviar({
             kind: "overdue",
