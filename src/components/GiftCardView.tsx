@@ -54,7 +54,8 @@ export default function GiftCardView({ isReadOnly, currentUser }: { isReadOnly?:
     // Página en px con el tamaño exacto del nuevo diseño (2756x1772)
     const IW = 2756, IH = 1772;
     const doc = new jsPDF({ orientation: 'landscape', unit: 'px', format: [IW, IH] });
-    doc.addImage(GIFTCARD_BG_V2, 'PNG', 0, 0, IW, IH);
+    // compresión 'SLOW' para que el PNG plano quede liviano (~140KB en vez de ~14MB)
+    doc.addImage(GIFTCARD_BG_V2, 'PNG', 0, 0, IW, IH, undefined, 'SLOW');
     doc.setFont('helvetica', 'bold');
 
     // Escribe un texto centrado (horizontal) dentro de una caja, centrado verticalmente
