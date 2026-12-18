@@ -10,7 +10,7 @@ import jsPDF from 'jspdf';
 import { supabase } from '../lib/supabase';
 import { cn } from '../lib/utils';
 import { GIFTCARD_BG_V2 } from './giftCardBgV2';
-import { GIFTCARD_CUMPLE_BG } from './giftCardCumpleBg';
+import { GIFTCARD_CUMPLE_BG_V2 } from './giftCardCumpleBgV2';
 
 interface GiftCardRec {
   id: string; codigo: string; para: string; regalo: string; de_parte_de: string; fecha_emision: string;
@@ -98,32 +98,44 @@ export default function GiftCardView({ isReadOnly, currentUser }: { isReadOnly?:
     return doc;
   };
 
-  // PDF de la Gift Card de CUMPLEAÑOS (diseño rojo, solo Para + Fecha; el regalo va impreso)
+  // PDF de la Gift Card de CUMPLEAÑOS (nuevo diseño rojo "Pizza Muzza de regalo"; solo Para + Fecha)
   const buildPdfCumple = (rec: GiftCardRec) => {
-    // Tamaño exacto del diseño de cumpleaños (2690x1859)
-    const IW = 2690, IH = 1859;
+    // Tamaño exacto del nuevo diseño de cumpleaños (2756x1772)
+    const IW = 2756, IH = 1772;
     const doc = new jsPDF({ orientation: 'landscape', unit: 'px', format: [IW, IH] });
-    doc.addImage(GIFTCARD_CUMPLE_BG, 'JPEG', 0, 0, IW, IH);
-
+    doc.addImage(GIFTCARD_CUMPLE_BG_V2, 'PNG', 0, 0, IW, IH, undefined, 'SLOW');
     doc.setFont('helvetica', 'bold');
 
-    // PARA: nombre dentro de la caja blanca. Caja: x 1458–2451, centro y ~1178.
-    // Texto oscuro porque el fondo de la caja es blanco. Centrado en la caja.
-    doc.setTextColor(35, 35, 35);
-    doc.setFontSize(64);
-    const cajaCx = 1954;
-    const para = rec.para || '';
-    doc.text(para, cajaCx, 1215, { align: 'center', maxWidth: 950 });
+    // Texto centrado (en blanco) dentro de una caja de borde claro sobre fondo rojo
+    const enCaja = (texto: string, cx: number, yTop: number, yBot: number, maxW: number, size: number) => {
+      const t = (texto || '').trim();
+      if (!t) return;
+      doc.setTextColor(255, 255, 255);
+      let fs = size;
+      doc.setFontSize(fs);
+      let lines = doc.splitTextToSize(t, maxW);
+      while (fs > 28 && lines.length * fs * 1.16 > (yBot - yTop)) {
+        fs -= 4;
+        doc.setFontSize(fs);
+        lines = doc.splitTextToSize(t, maxW);
+      }
+      doc.setFontSize(fs);
+      const lh = fs * 1.16;
+      const total = lines.length * lh;
+      let y = (yTop + yBot) / 2 - total / 2 + fs * 0.85;
+      lines.forEach((l: string) => { doc.text(l, cx, y, { align: 'center' }); y += lh; });
+    };
 
-    // FECHA DE EMISIÓN: el rótulo está impreso (~y 1336–1367, x desde ~1458).
-    // La fecha va a la derecha del rótulo, en blanco.
+    // PARA (destinatario): caja x 303-1465, y 881-1115; rótulo arriba (~y 966)
+    enCaja(rec.para, 884, 980, 1100, 1080, 84);
+    // FECHA DE EMISIÓN: caja x 1489-2451, y 881-1115
     doc.setTextColor(255, 255, 255);
-    doc.setFontSize(46);
-    doc.text(fmtDMY(rec.fecha_emision), 2050, 1372);
+    doc.setFontSize(64);
+    doc.text(fmtDMY(rec.fecha_emision), 1970, 1055, { align: 'center' });
 
-    // CÓDIGO chico en blanco, esquina inferior derecha del panel (debajo del texto legal)
-    doc.setFontSize(26);
-    doc.text(`CÓDIGO: ${rec.codigo}`, 1458, 1800);
+    // CÓDIGO: dentro del corchete inferior derecho [  ] (x 2031-2442, línea y ~1290)
+    doc.setFontSize(34);
+    doc.text(rec.codigo || '', 2237, 1300, { align: 'center' });
 
     return doc;
   };
