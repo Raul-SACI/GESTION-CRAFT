@@ -9,7 +9,7 @@ import { Loader2, Gift, Download, Trash2, Plus } from 'lucide-react';
 import jsPDF from 'jspdf';
 import { supabase } from '../lib/supabase';
 import { cn } from '../lib/utils';
-import { GIFTCARD_BG } from './giftCardBg';
+import { GIFTCARD_BG_V2 } from './giftCardBgV2';
 import { GIFTCARD_CUMPLE_BG } from './giftCardCumpleBg';
 
 interface GiftCardRec {
@@ -51,34 +51,48 @@ export default function GiftCardView({ isReadOnly, currentUser }: { isReadOnly?:
   };
 
   const buildPdfClasica = (rec: GiftCardRec) => {
-    // Página en px con el tamaño exacto del diseño original (2883x1992)
-    const IW = 2883, IH = 1992;
+    // Página en px con el tamaño exacto del nuevo diseño (2756x1772)
+    const IW = 2756, IH = 1772;
     const doc = new jsPDF({ orientation: 'landscape', unit: 'px', format: [IW, IH] });
-    doc.addImage(GIFTCARD_BG, 'JPEG', 0, 0, IW, IH);
-
-    doc.setTextColor(35, 35, 35);
+    doc.addImage(GIFTCARD_BG_V2, 'PNG', 0, 0, IW, IH);
     doc.setFont('helvetica', 'bold');
 
-    // PARA (valor dentro de la caja blanca, centrado)
-    doc.setFontSize(72);
-    doc.text(doc.splitTextToSize(rec.para || '', 1180), 1320, 555);
+    // Escribe un texto centrado (horizontal) dentro de una caja, centrado verticalmente
+    // en el espacio disponible debajo del rótulo de la caja.
+    const enCaja = (texto: string, cx: number, yTop: number, yBot: number, maxW: number, size: number) => {
+      const t = (texto || '').trim();
+      if (!t) return;
+      doc.setTextColor(35, 35, 35);
+      let fs = size;
+      let lines = doc.splitTextToSize(t, maxW);
+      // Reduce el tamaño si el texto no entra en el alto disponible
+      while (fs > 30 && lines.length * fs * 1.16 > (yBot - yTop)) {
+        fs -= 4;
+        doc.setFontSize(fs);
+        lines = doc.splitTextToSize(t, maxW);
+      }
+      doc.setFontSize(fs);
+      const lh = fs * 1.16;
+      const total = lines.length * lh;
+      let y = (yTop + yBot) / 2 - total / 2 + fs * 0.85;
+      lines.forEach((l: string) => { doc.text(l, cx, y, { align: 'center' }); y += lh; });
+    };
 
-    // TU REGALO ES (valor dentro de la caja blanca, centrado)
-    doc.setFontSize(66);
-    doc.text(doc.splitTextToSize(rec.regalo || '', 1180), 1320, 950);
+    // FELICIDADES (para): caja x 66-1377, y 628-972; rótulo hasta ~735
+    enCaja(rec.para, 721, 745, 960, 1210, 96);
+    // DE (de parte de): caja x 1415-2694, y 628-972
+    enCaja(rec.de_parte_de, 2054, 745, 960, 1200, 80);
+    // TU REGALO ES (regalo): caja x 66-2703, y 1006-1351; rótulo hasta ~1118
+    enCaja(rec.regalo, 1384, 1128, 1340, 2560, 88);
 
-    // DE PARTE DE (valor dentro de la caja blanca, centrado)
-    doc.setFontSize(72);
-    doc.text(doc.splitTextToSize(rec.de_parte_de || '', 1180), 1320, 1335);
-
-    // FECHA DE EMISIÓN (valor a la derecha de la etiqueta, en blanco)
+    // FECHA DE EMISIÓN: dentro del corchete inferior [  ] (x 869-1294, línea y ~1620-1667)
     doc.setTextColor(255, 255, 255);
-    doc.setFontSize(50);
-    doc.text(fmtDMY(rec.fecha_emision), 1900, 1610);
+    doc.setFontSize(40);
+    doc.text(fmtDMY(rec.fecha_emision), 1081, 1657, { align: 'center' });
 
-    // CÓDIGO (extremo inferior izquierdo, en blanco)
+    // CÓDIGO: discreto, en la franja roja entre las cajas y el pie, en blanco
     doc.setFontSize(30);
-    doc.text(`CÓDIGO: ${rec.codigo}`, 130, 1920);
+    doc.text(`CÓDIGO: ${rec.codigo}`, 90, 1455);
 
     return doc;
   };
@@ -243,7 +257,7 @@ export default function GiftCardView({ isReadOnly, currentUser }: { isReadOnly?:
         {/* Vista previa: muestra el PDF real que se va a descargar */}
         <div className="bg-bg-sidebar border border-border-dim rounded-xl p-5">
           <h3 className="text-[11px] font-black uppercase text-text-main tracking-widest mb-3">Vista previa</h3>
-          <div className="rounded-xl overflow-hidden bg-bg-accent/30" style={{ aspectRatio: '2883/1992' }}>
+          <div className="rounded-xl overflow-hidden bg-bg-accent/30" style={{ aspectRatio: '2756/1772' }}>
             {previewUrl ? (
               <iframe
                 title="Vista previa Gift Card"
