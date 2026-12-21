@@ -12,7 +12,7 @@
  */
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { motion } from 'motion/react';
-import { CheckSquare, Plus, Trash2, Clock, Calendar, ListChecks, Check, X, Users, Bell, ChevronRight, Search, Pencil } from 'lucide-react';
+import { CheckSquare, Plus, Trash2, Clock, Calendar, ListChecks, Check, X, Users, Bell, ChevronRight, Search, Pencil, MessageSquare } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { supabase } from '../lib/supabase';
 import { Branch } from '../types';
@@ -112,7 +112,10 @@ export default function ChecklistView({
   const vencidosAvisados = useRef<Set<string>>(new Set());
   // Rol para el que se están armando las tareas (lo elige quien administra)
   const [rolesDestino, setRolesDestino] = useState<string[]>([]); // se puede armar para varios roles a la vez
-  const [marcas, setMarcas] = useState<Record<string, { id: string; done: boolean; by?: string }>>({});
+  const [marcas, setMarcas] = useState<Record<string, { id: string; done: boolean; by?: string; comentario?: string | null }>>({});
+  // Comentario que se está editando en la vista diaria (task_id) y su borrador
+  const [comentarioAbierto, setComentarioAbierto] = useState<string | null>(null);
+  const [comentarioDraft, setComentarioDraft] = useState('');
   // Marcas de todo el período visible (semana + mes) para saber si una periódica ya se cumplió
   const [marcasMes, setMarcasMes] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
@@ -375,8 +378,8 @@ export default function ChecklistView({
         .select('*')
         .eq('date', fecha)
         .eq('branch_id', branchMarcas);
-      const map: Record<string, { id: string; done: boolean; by?: string }> = {};
-      (data || []).forEach((m: any) => { map[m.task_id] = { id: m.id, done: m.done, by: m.marked_by }; });
+      const map: Record<string, { id: string; done: boolean; by?: string; comentario?: string | null }> = {};
+      (data || []).forEach((m: any) => { map[m.task_id] = { id: m.id, done: m.done, by: m.marked_by, comentario: m.comentario }; });
       setMarcas(map);
     } catch { setMarcas({}); }
   };
@@ -695,12 +698,12 @@ export default function ChecklistView({
     const hecha = hechaCompartida(t); // hecho por este rol o por otro rol del mismo grupo
     const tope = horaTope(t.categoria || 'General', t.turno || '');
     const vencido = !hecha && estaVencido(t.categoria || 'General', t.turno || '');
+    const editando = comentarioAbierto === t.id;
+    const puedeComentar = !isReadOnly && !modoMonitoreo;
     return (
       <div key={t.id}
-        onClick={() => { if (!modoMonitoreo) toggleMarca(t.id); }}
         className={cn(
-          "flex items-center gap-3 p-3.5 rounded-lg border transition-all",
-          modoMonitoreo || vencido ? "cursor-default" : "cursor-pointer",
+          "rounded-lg border transition-all",
           hecha
             ? "bg-emerald-500/5 border-emerald-500/30"
             : vencido
@@ -709,43 +712,98 @@ export default function ChecklistView({
                 ? "bg-red-500/5 border-red-500/30"
                 : "bg-bg-card border-border-dim hover:border-brand-500/40"
         )}>
-        <div className={cn(
-          "w-5 h-5 rounded border-2 flex items-center justify-center shrink-0 transition-all",
-          hecha ? "bg-emerald-500 border-emerald-500" : vencido ? "border-red-500/60" : modoMonitoreo ? "border-red-500/50" : "border-border-dim"
-        )}>
-          {hecha && <Check size={13} className="text-white" strokeWidth={3} />}
-          {vencido && <X size={13} className="text-red-500" strokeWidth={3} />}
-        </div>
-        <div className="flex-1 min-w-0">
-          <p className={cn("text-[11px] font-bold uppercase",
-            hecha ? "text-text-dim line-through" : vencido ? "text-red-500" : "text-text-main")}>{t.task}</p>
-          {marca?.by && hecha ? (
-            <p className="text-[8px] font-bold uppercase text-emerald-600 mt-0.5">Marcada por {marca.by}</p>
-          ) : vencido ? (
-            <p className="text-[8px] font-black uppercase text-red-500 mt-0.5">Vencido · debía completarse hasta las {tope} hs</p>
-          ) : modoMonitoreo && !hecha ? (
-            <p className="text-[8px] font-black uppercase text-red-500 mt-0.5">Pendiente</p>
-          ) : null}
-        </div>
-        {vencido && (
-          <span className="text-[8px] font-black uppercase px-2 py-0.5 rounded shrink-0 text-red-600 bg-red-500/15 border border-red-500/40">Vencido</span>
-        )}
-        {(() => {
-          const esTodas = !t.branch_id || t.branch_id === 'all';
-          const suc = esTodas ? 'Todas' : (branches.find(b => b.id === t.branch_id)?.name || t.branch_id);
-          return (
-            <span className={cn(
-              "text-[8px] font-black uppercase px-2 py-0.5 rounded shrink-0 flex items-center gap-1",
-              esTodas ? "text-text-dim bg-bg-accent border border-border-dim" : "text-brand-500 bg-brand-500/10"
-            )}>
-              <Users size={9} /> {suc}
+        <div
+          onClick={() => { if (!modoMonitoreo) toggleMarca(t.id); }}
+          className={cn(
+            "flex items-center gap-3 p-3.5",
+            modoMonitoreo || vencido ? "cursor-default" : "cursor-pointer"
+          )}>
+          <div className={cn(
+            "w-5 h-5 rounded border-2 flex items-center justify-center shrink-0 transition-all",
+            hecha ? "bg-emerald-500 border-emerald-500" : vencido ? "border-red-500/60" : modoMonitoreo ? "border-red-500/50" : "border-border-dim"
+          )}>
+            {hecha && <Check size={13} className="text-white" strokeWidth={3} />}
+            {vencido && <X size={13} className="text-red-500" strokeWidth={3} />}
+          </div>
+          <div className="flex-1 min-w-0">
+            <p className={cn("text-[11px] font-bold uppercase",
+              hecha ? "text-text-dim line-through" : vencido ? "text-red-500" : "text-text-main")}>{t.task}</p>
+            {marca?.by && hecha ? (
+              <p className="text-[8px] font-bold uppercase text-emerald-600 mt-0.5">Marcada por {marca.by}</p>
+            ) : vencido ? (
+              <p className="text-[8px] font-black uppercase text-red-500 mt-0.5">Vencido · debía completarse hasta las {tope} hs</p>
+            ) : modoMonitoreo && !hecha ? (
+              <p className="text-[8px] font-black uppercase text-red-500 mt-0.5">Pendiente</p>
+            ) : null}
+          </div>
+          {vencido && (
+            <span className="text-[8px] font-black uppercase px-2 py-0.5 rounded shrink-0 text-red-600 bg-red-500/15 border border-red-500/40">Vencido</span>
+          )}
+          {(() => {
+            const esTodas = !t.branch_id || t.branch_id === 'all';
+            const suc = esTodas ? 'Todas' : (branches.find(b => b.id === t.branch_id)?.name || t.branch_id);
+            return (
+              <span className={cn(
+                "text-[8px] font-black uppercase px-2 py-0.5 rounded shrink-0 flex items-center gap-1",
+                esTodas ? "text-text-dim bg-bg-accent border border-border-dim" : "text-brand-500 bg-brand-500/10"
+              )}>
+                <Users size={9} /> {suc}
+              </span>
+            );
+          })()}
+          {t.time && (
+            <span className="text-[9px] font-mono font-black text-text-dim flex items-center gap-1 shrink-0">
+              <Clock size={11} /> {t.time}
             </span>
-          );
-        })()}
-        {t.time && (
-          <span className="text-[9px] font-mono font-black text-text-dim flex items-center gap-1 shrink-0">
-            <Clock size={11} /> {t.time}
-          </span>
+          )}
+          {puedeComentar && (
+            <button
+              type="button"
+              title={marca?.comentario ? 'Editar aclaración' : 'Agregar aclaración'}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (editando) { setComentarioAbierto(null); setComentarioDraft(''); }
+                else { setComentarioAbierto(t.id); setComentarioDraft(marca?.comentario || ''); }
+              }}
+              className={cn(
+                "shrink-0 p-1.5 rounded-md border transition-colors",
+                marca?.comentario
+                  ? "text-brand-500 bg-brand-500/10 border-brand-500/30"
+                  : "text-text-dim border-border-dim hover:text-brand-500 hover:border-brand-500/40"
+              )}>
+              <MessageSquare size={13} />
+            </button>
+          )}
+        </div>
+        {marca?.comentario && !editando && (
+          <div className="px-3.5 pb-3 -mt-1">
+            <p className="text-[10px] text-text-dim bg-bg-accent/50 rounded-md px-2.5 py-1.5 flex items-start gap-1.5 border border-border-dim">
+              <MessageSquare size={11} className="mt-0.5 shrink-0 text-brand-500" />
+              <span className="whitespace-pre-wrap break-words normal-case">{marca.comentario}</span>
+            </p>
+          </div>
+        )}
+        {editando && (
+          <div className="px-3.5 pb-3 -mt-1" onClick={(e) => e.stopPropagation()}>
+            <textarea
+              value={comentarioDraft}
+              onChange={(e) => setComentarioDraft(e.target.value)}
+              placeholder="Escribí una aclaración para esta tarea…"
+              rows={2}
+              autoFocus
+              className="w-full text-[11px] rounded-md border border-border-dim bg-bg-card px-2.5 py-1.5 text-text-main focus:border-brand-500/60 outline-none resize-y"
+            />
+            <div className="flex items-center gap-2 mt-1.5">
+              <button type="button" onClick={() => guardarComentario(t.id, comentarioDraft)}
+                className="text-[9px] font-black uppercase px-3 py-1 rounded-md bg-brand-500 text-white hover:bg-brand-600">Guardar</button>
+              <button type="button" onClick={() => { setComentarioAbierto(null); setComentarioDraft(''); }}
+                className="text-[9px] font-black uppercase px-3 py-1 rounded-md border border-border-dim text-text-dim hover:text-text-main">Cancelar</button>
+              {marca?.comentario && (
+                <button type="button" onClick={() => guardarComentario(t.id, '')}
+                  className="text-[9px] font-black uppercase px-3 py-1 rounded-md border border-red-500/40 text-red-500 hover:bg-red-500/10 ml-auto">Borrar</button>
+              )}
+            </div>
+          </div>
         )}
       </div>
     );
@@ -847,6 +905,31 @@ export default function ChecklistView({
         if (completo) notificarChecklistCompleto(cat, grupo, tu);
       }
     }
+    await cargarMarcas();
+  };
+
+  // Guarda (o borra) un comentario/aclaración en una tarea del día.
+  // El comentario vive en la misma fila de checklist_marks (task + sucursal + fecha),
+  // sin cambiar el estado de completado.
+  const guardarComentario = async (taskId: string, texto: string) => {
+    if (isReadOnly || modoMonitoreo) return;
+    if (!selectedBranchId) { alert('No hay sucursal seleccionada.'); return; }
+    const marcaBranch = selectedBranchId === 'all' ? 'all' : selectedBranchId;
+    const actual = marcas[taskId];
+    const id = `${taskId}-${marcaBranch}-${fecha}`;
+    const { error } = await supabase.from('checklist_marks').upsert({
+      id,
+      task_id: taskId,
+      branch_id: marcaBranch,
+      date: fecha,
+      done: actual?.done ?? false,
+      comentario: texto.trim() || null,
+      marked_by: actual?.by ?? (currentUserName || '—'),
+      marked_at: new Date().toISOString(),
+    }, { onConflict: 'task_id,branch_id,date' });
+    if (error) { alert('Error al guardar el comentario: ' + error.message); return; }
+    setComentarioAbierto(null);
+    setComentarioDraft('');
     await cargarMarcas();
   };
 
