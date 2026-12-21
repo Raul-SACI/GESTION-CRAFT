@@ -621,7 +621,6 @@ export default function ComprasInformesView({ branches = [], isReadOnly = false 
         const d = s.byCode[code];
         return d && d.cantidad > 0 ? Math.round(d.total / d.cantidad) : null;
       });
-      const A = serie[0]?.byCode[code];
       const L = serie[serie.length - 1]?.byCode[code];
       const first = puntos.find(v => v != null) ?? null;
       const last = [...puntos].reverse().find(v => v != null) ?? null;
@@ -630,9 +629,10 @@ export default function ComprasInformesView({ branches = [], isReadOnly = false 
       const idxConDato = puntos.map((v, i) => (v != null ? i : -1)).filter(i => i >= 0);
       const prevV = idxConDato.length >= 2 ? puntos[idxConDato[idxConDato.length - 2]] : null;
       const varMes = (last != null && prevV != null && prevV > 0) ? ((last - prevV) / prevV) * 100 : null;
-      // Impacto $/mes = (precio último − precio primero) × cantidad del último mes
-      const impacto = (A && L && A.cantidad > 0 && L.cantidad > 0)
-        ? ((L.total / L.cantidad) - (A.total / A.cantidad)) * L.cantidad : null;
+      // Impacto $/mes = (precio último − precio del mes anterior con datos) × cantidad del último mes.
+      // Mide en pesos cuánto pesa la variación del ÚLTIMO mes (no la del año) sobre el gasto real.
+      const impacto = (L && L.cantidad > 0 && last != null && prevV != null)
+        ? (last - prevV) * L.cantidad : null;
       return { code, desc: descByCode[code] || code, puntos, last, varPct, varMes, impacto };
     });
     // Ordena por impacto absoluto descendente (los que más mueven el gasto, arriba)
@@ -966,7 +966,7 @@ export default function ComprasInformesView({ branches = [], isReadOnly = false 
                       </tfoot>
                     </table>
                   </div>
-                  <p className="text-[8px] text-text-dim font-bold uppercase mt-3 opacity-70">El precio de cada mes es el <b className="text-text-main">PPP (precio promedio ponderado)</b> = total ÷ cantidad. Var. mes = último mes con datos vs el mes con datos anterior. Var. total = último vs primer mes con datos. Impacto $/mes = (precio último − precio primero) × cantidad del último mes: cuánto pesa ese cambio de precio en el gasto real. Rojo = encarece / cuesta más.</p>
+                  <p className="text-[8px] text-text-dim font-bold uppercase mt-3 opacity-70">El precio de cada mes es el <b className="text-text-main">PPP (precio promedio ponderado)</b> = total ÷ cantidad. Var. mes = último mes con datos vs el mes con datos anterior. Var. total = último vs primer mes con datos (contra enero, no contra el mes anterior). Impacto $/mes = (precio último − precio del mes anterior) × cantidad del último mes: cuánto pesa en pesos la variación del último mes sobre el gasto real. Rojo = encarece / cuesta más.</p>
                 </div>
               </div>
             )
