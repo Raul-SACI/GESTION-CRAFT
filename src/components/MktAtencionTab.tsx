@@ -23,6 +23,15 @@ const deriveMarca = (sucursal: string): 'Craft' | 'Craft Café' => /caf[eé]/i.t
 // Clave de LOCAL para cruzar el nombre que trae Pedidos Ya con la sucursal de la app,
 // ignorando "craft", "café/cafe", acentos, espacios y signos (ambas marcas comparten local).
 const normLoc = (s: string) => String(s || '').toUpperCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/CAFE/g, '').replace(/CRAFT/g, '').replace(/[^A-Z0-9]/g, '');
+// Algunos locales de Pedidos Ya se llaman distinto a la sucursal de la app.
+// Este alias cruza esos nombres con la sucursal correcta (clave ya normalizada con normLoc).
+const LOC_ALIAS: Record<string, string> = {
+  AVENIDAPERON: 'PERON',
+  AVPERON: 'PERON',
+  PLAZASANMARTIN: 'BARRIOSUR',
+};
+// Clave de local tolerante a alias y a nombres contenidos (ej. "Avenida Perón" ⊇ "Perón").
+const canonKey = (s: string) => { const n = normLoc(s); return LOC_ALIAS[n] || n; };
 
 export default function MktAtencionTab({ branches, month, isReadOnly = false }: { branches: Branch[]; month: string; isReadOnly?: boolean }) {
   const [anio, mes] = month.split('-').map(Number);
@@ -81,14 +90,14 @@ export default function MktAtencionTab({ branches, month, isReadOnly = false }: 
             .select('sucursal, marca, pedidos, semana').eq('anio', anio).eq('mes', mes);
           const pyByLocSem: Record<string, Record<number, { Craft: number; 'Craft Café': number }>> = {};
           ((pyRows as any[]) || []).forEach(r => {
-            const loc = normLoc(r.sucursal); const mk = deriveMarca(r.sucursal); const sem = Number(r.semana);
+            const loc = canonKey(r.sucursal); const mk = deriveMarca(r.sucursal); const sem = Number(r.semana);
             const e = ((pyByLocSem[loc] ||= {})[sem] ||= { Craft: 0, 'Craft Café': 0 });
             e[mk] += Number(r.pedidos) || 0;
           });
           const sumPed = (fuenteId: string, b: Branch, marca: 'Craft' | 'Cafe' | 'both') => {
             let s = 0;
             for (let w = 1; w <= 4; w++) {
-              const ps = pyByLocSem[normLoc(b.name)]?.[w];
+              const ps = pyByLocSem[canonKey(b.name)]?.[w];
               const py = ps ? (marca === 'Craft' ? ps.Craft : marca === 'Cafe' ? ps['Craft Café'] : ps.Craft + ps['Craft Café']) : 0;
               const stored = storedPedBySem[key(fuenteId, b.id)]?.[w] || 0;
               s += py > 0 ? py : stored;
@@ -126,7 +135,7 @@ export default function MktAtencionTab({ branches, month, isReadOnly = false }: 
           .select('sucursal, marca, pedidos, semana').eq('anio', anio).eq('mes', mes).eq('semana', semana);
         const pyByLoc: Record<string, { Craft: number; 'Craft Café': number }> = {};
         ((pyRows as any[]) || []).forEach(r => {
-          const loc = normLoc(r.sucursal);
+          const loc = canonKey(r.sucursal);
           const mk = deriveMarca(r.sucursal);
           const e = (pyByLoc[loc] ||= { Craft: 0, 'Craft Café': 0 });
           e[mk] += Number(r.pedidos) || 0;
@@ -138,7 +147,7 @@ export default function MktAtencionTab({ branches, month, isReadOnly = false }: 
           map[k] = { ...cur, pedidos: ped };
         };
         operative.forEach(b => {
-          const e = pyByLoc[normLoc(b.name)];
+          const e = pyByLoc[canonKey(b.name)];
           if (!e) return;
           if (month >= SPLIT_PY_FROM) {
             setPed('pedidosya_resto', b.id, e.Craft);
