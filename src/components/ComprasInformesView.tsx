@@ -45,6 +45,13 @@ const toNum = (v: any): number => {
   return isNaN(n) ? 0 : n;
 };
 
+// Conceptos de gasto que NO son insumos: se excluyen de la pantalla de Ahorros.
+const EXCLUIR_AHORRO = ['GASTOS DESCARTABLES', 'OTROS GASTOS', 'FLETES'];
+const esConceptoExcluido = (desc: string) => {
+  const n = String(desc || '').toUpperCase();
+  return EXCLUIR_AHORRO.some(t => n.includes(t));
+};
+
 // Mes 'YYYY-MM' -> etiqueta 'Ago 2026'
 const MES = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
 const periodLabel = (p: string) => {
@@ -701,8 +708,13 @@ export default function ComprasInformesView({ branches = [], isReadOnly = false 
     const mantenidos: Array<{ code: string; desc: string; puPrev: number; puCur: number; varPct: number; cantidad: number }> = [];
     let nBajaron = 0, nMantuvieron = 0, nAumentaron = 0, nEvaluados = 0;
     Object.keys(cur.byCode).forEach(code => {
+      const desc = serieDesc[code] || code;
+      // Excluir conceptos que no son insumos (gastos descartables, otros gastos, fletes)
+      if (esConceptoExcluido(desc)) return;
       const c = cur.byCode[code];
       const p = prev.byCode[code];
+      // Requiere compras (unidades) en el mes evaluado Y en el mes anterior: sin cantidad
+      // no hay precio unitario que comparar, así que no se considera.
       if (!c || !p || c.cantidad <= 0 || p.cantidad <= 0) return;
       const puCur = c.total / c.cantidad;
       const puPrev = p.total / p.cantidad;
@@ -1105,7 +1117,7 @@ export default function ComprasInformesView({ branches = [], isReadOnly = false 
                       </div>
                     )}
                     <p className="text-[8px] text-text-dim font-bold uppercase mt-3 opacity-70">
-                      Ahorro por insumo = (precio mes anterior − precio mes evaluado) × cantidad del mes evaluado. "Mantuvo" = la variación quedó entre −1% y +1% (el proveedor no aumentó). El precio es el PPP (total ÷ cantidad). Sólo entran insumos con compras en ambos meses.
+                      Ahorro por insumo = (precio mes anterior − precio mes evaluado) × cantidad del mes evaluado. "Mantuvo" = la variación quedó entre −1% y +1% (el proveedor no aumentó). El precio es el PPP (total ÷ cantidad). Sólo entran insumos con compras (unidades) en ambos meses. Se excluyen conceptos que no son insumos: gastos descartables, otros gastos y fletes.
                     </p>
                   </div>
                 </div>
