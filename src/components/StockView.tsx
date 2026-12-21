@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   Package, 
@@ -86,6 +86,23 @@ export default function StockView({
 
   const [localControlledItemIds, setLocalControlledItemIds] = useState<string[]>(controlledItemIds);
   const [saveError, setSaveError] = useState<string | null>(null);
+
+  // Guardado "debounced" por celda (clave: `${date}|${itemId}|${field}`). Evita que cada tecla
+  // dispare un upsert independiente que pueda llegar desordenado a la base y pisar el valor
+  // final con uno anterior (ej.: tipeando 240 quedaba guardado 24).
+  const saveTimers = useRef<Record<string, { timer: ReturnType<typeof setTimeout>; persist: () => void }>>({});
+  // Al desmontar el componente, forzar el guardado de lo que haya quedado pendiente (si el
+  // encargado navega a otra sección antes de que corra el debounce).
+  useEffect(() => {
+    const store = saveTimers.current;
+    return () => {
+      Object.keys(store).forEach(k => {
+        const p = store[k];
+        clearTimeout(p.timer);
+        try { p.persist(); } catch { /* best-effort */ }
+      });
+    };
+  }, []);
 
   // Artículos del "Maestro Recetas Producción" (recipe_masters, tipo=produccion): se pueden
   // controlar en desvíos igual que los insumos, así que hay que poder resolver su nombre acá.
@@ -526,79 +543,19 @@ export default function StockView({
     fetchData();
   }, [selectedBranchId, selectedDate, viewMode, refreshKey]);
 
-  const updateItemData = async (id: string, field: string, value: number, targetDate: string = selectedDate) => {
+  // Persistencia en base de una celda. Se separa de la actualización optimista para poder
+  // "debouncear" la escritura (ver updateItemData): así, si el encargado teclea 2 → 24 → 240,
+  // se guarda UNA sola vez el valor final en vez de un upsert por tecla.
+  const persistItemData = async (
+    id: string,
+    field: string,
+    value: number,
+    targetDate: string,
+    nextDayStr: string,
+    touchedForSave: string[],
+    nextTouchedForSave: string[]
+  ) => {
     if (isReadOnly) return;
-    // Check if week is closed
-    const currentWeekNum = getWeekNumber(targetDate);
-    const closureKey = `${selectedBranchId}-${targetDate.substring(0, 7)}-${currentWeekNum}-${id}`;
-    if (closedWeeks[closureKey]) {
-      alert("Este insumo ya está cerrado para esta semana y no puede ser modificado.");
-      return;
-    }
-
-    // Determine the next period start to carry over EF -> EI
-    let nextDayStr: string;
-    if (viewMode === 'semana') {
-      // El inicio de la próxima semana (8, 15, 22, o primer día del mes siguiente)
-      const d = new Date(targetDate + 'T12:00:00');
-      const dom = d.getDate();
-      const monthStr = targetDate.substring(0, 7);
-      const lastDay = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
-      if (dom === 1) nextDayStr = `${monthStr}-08`;
-      else if (dom === 8) nextDayStr = `${monthStr}-15`;
-      else if (dom === 15) nextDayStr = `${monthStr}-22`;
-      else {
-        // Última semana: la EF pasa al primer día del mes siguiente
-        const nm = new Date(d.getFullYear(), d.getMonth() + 1, 1);
-        nextDayStr = `${nm.getFullYear()}-${String(nm.getMonth() + 1).padStart(2, '0')}-01`;
-      }
-      void lastDay;
-    } else {
-      const nextDay = new Date(targetDate + 'T12:00:00');
-      nextDay.setDate(nextDay.getDate() + 1);
-      nextDayStr = nextDay.toISOString().split('T')[0];
-    }
-
-    // Optimistic update
-    let touchedForSave: string[] = [];
-    let nextTouchedForSave: string[] = [];
-    setDailyData(prev => {
-      const existing = prev[targetDate]?.[id] || { ei: 0, prestamosEnviados: 0, prestamosRecibidos: 0, consumoPersonal: 0, ef: 0, ventasTeorico: 0, decomisos: 0, compras: 0, produccion: 0, recupero: 0, ventasPersonal: 0, touched: [] };
-      const prevTouched: string[] = existing.touched || [];
-      const newTouched = prevTouched.includes(field) ? prevTouched : [...prevTouched, field];
-      touchedForSave = newTouched;
-      const currentDayData = {
-        ...existing,
-        [field]: value,
-        touched: newTouched
-      };
-
-      const newState = {
-        ...prev,
-        [targetDate]: {
-          ...(prev[targetDate] || {}),
-          [id]: currentDayData
-        }
-      };
-
-      // If we updated EF, update EI of next day
-      if (field === 'ef') {
-        const nextExisting = newState[nextDayStr]?.[id] || { ei: 0, prestamosEnviados: 0, prestamosRecibidos: 0, consumoPersonal: 0, ef: 0, ventasTeorico: 0, decomisos: 0, compras: 0, produccion: 0, recupero: 0, ventasPersonal: 0, touched: [] };
-        const nextTouched: string[] = nextExisting.touched || [];
-        const nextTouchedNew = nextTouched.includes('ei') ? nextTouched : [...nextTouched, 'ei'];
-        nextTouchedForSave = nextTouchedNew;
-        newState[nextDayStr] = {
-          ...(newState[nextDayStr] || {}),
-          [id]: {
-            ...nextExisting,
-            ei: value,
-            touched: nextTouchedNew
-          }
-        };
-      }
-
-      return newState;
-    });
 
     // Map frontend field to DB column
     const columnMap: Record<string, string> = {
@@ -678,6 +635,94 @@ export default function StockView({
         { onConflict: 'branch_id,item_id,date' }
       ).then(({ error }) => { if (error) console.warn('No se pudo guardar el valor del encargado (columna *_enc):', error.message); });
     }
+  };
+
+  const updateItemData = (id: string, field: string, value: number, targetDate: string = selectedDate) => {
+    if (isReadOnly) return;
+    // Check if week is closed
+    const currentWeekNum = getWeekNumber(targetDate);
+    const closureKey = `${selectedBranchId}-${targetDate.substring(0, 7)}-${currentWeekNum}-${id}`;
+    if (closedWeeks[closureKey]) {
+      alert("Este insumo ya está cerrado para esta semana y no puede ser modificado.");
+      return;
+    }
+
+    // Determine the next period start to carry over EF -> EI
+    let nextDayStr: string;
+    if (viewMode === 'semana') {
+      // El inicio de la próxima semana (8, 15, 22, o primer día del mes siguiente)
+      const d = new Date(targetDate + 'T12:00:00');
+      const dom = d.getDate();
+      const monthStr = targetDate.substring(0, 7);
+      const lastDay = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+      if (dom === 1) nextDayStr = `${monthStr}-08`;
+      else if (dom === 8) nextDayStr = `${monthStr}-15`;
+      else if (dom === 15) nextDayStr = `${monthStr}-22`;
+      else {
+        // Última semana: la EF pasa al primer día del mes siguiente
+        const nm = new Date(d.getFullYear(), d.getMonth() + 1, 1);
+        nextDayStr = `${nm.getFullYear()}-${String(nm.getMonth() + 1).padStart(2, '0')}-01`;
+      }
+      void lastDay;
+    } else {
+      const nextDay = new Date(targetDate + 'T12:00:00');
+      nextDay.setDate(nextDay.getDate() + 1);
+      nextDayStr = nextDay.toISOString().split('T')[0];
+    }
+
+    // Optimistic update (inmediato: la UI y los cálculos responden a cada tecla)
+    let touchedForSave: string[] = [];
+    let nextTouchedForSave: string[] = [];
+    setDailyData(prev => {
+      const existing = prev[targetDate]?.[id] || { ei: 0, prestamosEnviados: 0, prestamosRecibidos: 0, consumoPersonal: 0, ef: 0, ventasTeorico: 0, decomisos: 0, compras: 0, produccion: 0, recupero: 0, ventasPersonal: 0, touched: [] };
+      const prevTouched: string[] = existing.touched || [];
+      const newTouched = prevTouched.includes(field) ? prevTouched : [...prevTouched, field];
+      touchedForSave = newTouched;
+      const currentDayData = {
+        ...existing,
+        [field]: value,
+        touched: newTouched
+      };
+
+      const newState = {
+        ...prev,
+        [targetDate]: {
+          ...(prev[targetDate] || {}),
+          [id]: currentDayData
+        }
+      };
+
+      // If we updated EF, update EI of next day
+      if (field === 'ef') {
+        const nextExisting = newState[nextDayStr]?.[id] || { ei: 0, prestamosEnviados: 0, prestamosRecibidos: 0, consumoPersonal: 0, ef: 0, ventasTeorico: 0, decomisos: 0, compras: 0, produccion: 0, recupero: 0, ventasPersonal: 0, touched: [] };
+        const nextTouched: string[] = nextExisting.touched || [];
+        const nextTouchedNew = nextTouched.includes('ei') ? nextTouched : [...nextTouched, 'ei'];
+        nextTouchedForSave = nextTouchedNew;
+        newState[nextDayStr] = {
+          ...(newState[nextDayStr] || {}),
+          [id]: {
+            ...nextExisting,
+            ei: value,
+            touched: nextTouchedNew
+          }
+        };
+      }
+
+      return newState;
+    });
+
+    // Persistencia DEBOUNCED por celda: se cancela el guardado pendiente y se reprograma, de
+    // modo que al base llega UN solo upsert con el valor final. Antes cada tecla disparaba un
+    // upsert async y, si llegaban desordenados, quedaba guardado un valor viejo (ej.: 24 en
+    // lugar de 240). Se captura el valor/estado de ESTE llamado para guardarlo luego.
+    const timerKey = `${targetDate}|${id}|${field}`;
+    const prevPending = saveTimers.current[timerKey];
+    if (prevPending) clearTimeout(prevPending.timer);
+    const persist = () => {
+      delete saveTimers.current[timerKey];
+      void persistItemData(id, field, value, targetDate, nextDayStr, touchedForSave, nextTouchedForSave);
+    };
+    saveTimers.current[timerKey] = { timer: setTimeout(persist, 450), persist };
   };
 
   // Helper to get dates for a week or month
