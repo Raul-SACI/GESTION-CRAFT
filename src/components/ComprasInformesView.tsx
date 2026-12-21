@@ -77,9 +77,15 @@ export default function ComprasInformesView({ branches = [], isReadOnly = false 
   const [anualYear, setAnualYear] = useState<string>('');
   const [anualCode, setAnualCode] = useState<string>('');
   const [anualSearch, setAnualSearch] = useState('');
-  // Pantalla "Ahorros": mes evaluado (vs el mes anterior con datos) y % a pagar al comprador
+  // Pantalla "Ahorros": mes evaluado (vs el mes anterior con datos)
   const [ahorroMes, setAhorroMes] = useState<string>('');
-  const [ahorroPct, setAhorroPct] = useState<string>('');
+  // Configuración fija del variable (persistida): % sobre ahorros + monto fijo por insumo mantenido
+  const [ahorroCfg, setAhorroCfg] = useState<{ pct_ahorro: number; premio_mantenido: number }>({ pct_ahorro: 0, premio_mantenido: 0 });
+  const [cfgDraft, setCfgDraft] = useState<{ pct: string; mant: string }>({ pct: '', mant: '' });
+  const [cfgSaving, setCfgSaving] = useState(false);
+  // Liquidaciones guardadas por mes (month -> snapshot)
+  const [liquidaciones, setLiquidaciones] = useState<Record<string, any>>({});
+  const [liqSaving, setLiqSaving] = useState(false);
   const [inflMap, setInflMap] = useState<Record<string, number>>({}); // mes 'YYYY-MM' -> % mensual (EERR)
   const [menuHist, setMenuHist] = useState<any[]>([]);                 // menu_price_history
   const [menuItems, setMenuItems] = useState<any[]>([]);               // menu_items (precio actual)
@@ -148,6 +154,39 @@ export default function ComprasInformesView({ branches = [], isReadOnly = false 
   }, [period]);
 
   useEffect(() => { loadPeriod(); }, [loadPeriod]);
+
+  // Config del variable de Ahorros + liquidaciones guardadas (best-effort: si faltan las
+  // tablas, no rompe el resto del informe; hay que correr compras_ahorros.sql).
+  const loadAhorroCfg = useCallback(async () => {
+    try {
+      const { data } = await supabase.from('compras_ahorro_config').select('*').eq('id', 1).maybeSingle();
+      if (data) {
+        setAhorroCfg({ pct_ahorro: Number(data.pct_ahorro) || 0, premio_mantenido: Number(data.premio_mantenido) || 0 });
+        setCfgDraft({ pct: String(data.pct_ahorro ?? ''), mant: String(data.premio_mantenido ?? '') });
+      }
+    } catch { /* tabla opcional */ }
+  }, []);
+  const loadLiquidaciones = useCallback(async () => {
+    try {
+      const { data } = await supabase.from('compras_ahorro_liquidacion').select('*');
+      const m: Record<string, any> = {};
+      (data as any[] || []).forEach(r => { m[r.month] = r; });
+      setLiquidaciones(m);
+    } catch { /* tabla opcional */ }
+  }, []);
+  useEffect(() => { loadAhorroCfg(); loadLiquidaciones(); }, [loadAhorroCfg, loadLiquidaciones]);
+
+  const saveAhorroCfg = async () => {
+    if (isReadOnly) return;
+    setCfgSaving(true);
+    const pct = parseFloat((cfgDraft.pct || '').replace(',', '.')) || 0;
+    const mant = parseFloat((cfgDraft.mant || '').replace(',', '.')) || 0;
+    const { error } = await supabase.from('compras_ahorro_config')
+      .upsert({ id: 1, pct_ahorro: pct, premio_mantenido: mant, updated_at: new Date().toISOString() }, { onConflict: 'id' });
+    if (!error) setAhorroCfg({ pct_ahorro: pct, premio_mantenido: mant });
+    else alert('No se pudo guardar la configuración. ¿Corriste compras_ahorros.sql?\n\n' + error.message);
+    setCfgSaving(false);
+  };
 
   // Cotizaciones del MES DE COTIZACIÓN (independiente del período de datos del TOP).
   const loadCotiz = useCallback(async () => {
@@ -645,31 +684,44 @@ export default function ComprasInformesView({ branches = [], isReadOnly = false 
   const impactoTotal = useMemo(() => precioEvo.reduce((s, r) => s + (r.impacto ?? 0), 0), [precioEvo]);
 
   // ── PANTALLA "AHORROS" ───────────────────────────────────────────────────────
-  // Lista SOLO los insumos cuyo precio unitario (PPP) BAJÓ en el mes evaluado respecto
-  // al mes con datos inmediatamente anterior. El ahorro en pesos de cada uno es:
-  //   ahorro = (precio mes anterior − precio mes evaluado) × cantidad del mes evaluado
-  // El total es la base para el variable del encargado de compras.
+  // Clasifica cada insumo (con datos en el mes evaluado y en el mes con datos anterior)
+  // según la variación del precio unitario (PPP), con umbral ±1%:
+  //   · BAJÓ    (var ≤ −1%)  → ahorro = (precio mes anterior − precio mes evaluado) × cantidad
+  //   · MANTUVO (−1% a +1%)  → el proveedor no aumentó: premio fijo por insumo
+  //   · AUMENTÓ (var ≥ +1%)  → no suma
   const ahorroData = useMemo(() => {
     if (serie.length < 2) return null;
     const evalIdx = ahorroMes ? serie.findIndex(s => s.period === ahorroMes) : serie.length - 1;
     const idx = evalIdx < 0 ? serie.length - 1 : evalIdx;
-    if (idx <= 0) return { evalPeriod: serie[idx]?.period ?? null, prevPeriod: null, rows: [], totalAhorro: 0 };
+    const empty = { evalPeriod: serie[idx]?.period ?? null, prevPeriod: null, rows: [], mantenidos: [], totalAhorro: 0, nBajaron: 0, nMantuvieron: 0, nAumentaron: 0, nEvaluados: 0 };
+    if (idx <= 0) return empty;
     const cur = serie[idx];
     const prev = serie[idx - 1];
     const rows: Array<{ code: string; desc: string; puPrev: number; puCur: number; varPct: number; cantidad: number; ahorro: number }> = [];
+    const mantenidos: Array<{ code: string; desc: string; puPrev: number; puCur: number; varPct: number; cantidad: number }> = [];
+    let nBajaron = 0, nMantuvieron = 0, nAumentaron = 0, nEvaluados = 0;
     Object.keys(cur.byCode).forEach(code => {
       const c = cur.byCode[code];
       const p = prev.byCode[code];
       if (!c || !p || c.cantidad <= 0 || p.cantidad <= 0) return;
       const puCur = c.total / c.cantidad;
       const puPrev = p.total / p.cantidad;
-      if (puCur >= puPrev) return; // sólo bajas de precio (ahorros)
-      const ahorro = (puPrev - puCur) * c.cantidad;
-      const varPct = puPrev > 0 ? ((puCur - puPrev) / puPrev) * 100 : 0;
-      rows.push({ code, desc: serieDesc[code] || code, puPrev, puCur, varPct, cantidad: c.cantidad, ahorro });
+      if (puPrev <= 0) return;
+      nEvaluados++;
+      const varPct = ((puCur - puPrev) / puPrev) * 100;
+      if (varPct <= -1) {
+        nBajaron++;
+        rows.push({ code, desc: serieDesc[code] || code, puPrev, puCur, varPct, cantidad: c.cantidad, ahorro: (puPrev - puCur) * c.cantidad });
+      } else if (varPct < 1) {
+        nMantuvieron++;
+        mantenidos.push({ code, desc: serieDesc[code] || code, puPrev, puCur, varPct, cantidad: c.cantidad });
+      } else {
+        nAumentaron++;
+      }
     });
     rows.sort((a, b) => b.ahorro - a.ahorro);
-    return { evalPeriod: cur.period, prevPeriod: prev.period, rows, totalAhorro: rows.reduce((s, r) => s + r.ahorro, 0) };
+    mantenidos.sort((a, b) => a.desc.localeCompare(b.desc));
+    return { evalPeriod: cur.period, prevPeriod: prev.period, rows, mantenidos, totalAhorro: rows.reduce((s, r) => s + r.ahorro, 0), nBajaron, nMantuvieron, nAumentaron, nEvaluados };
   }, [serie, serieDesc, ahorroMes]);
 
   // ── VISTA ANUAL POR INSUMO ──────────────────────────────────────────────────
@@ -824,8 +876,30 @@ export default function ComprasInformesView({ branches = [], isReadOnly = false 
           {tab === 'ahorros' && (
             serie.length < 2 ? <EmptyState onImport={() => setTab('importar')} /> : (() => {
               const d = ahorroData!;
-              const pctNum = parseFloat((ahorroPct || '').replace(',', '.'));
-              const premio = !isNaN(pctNum) && pctNum > 0 ? d.totalAhorro * (pctNum / 100) : null;
+              const premioAhorros = d.totalAhorro * (ahorroCfg.pct_ahorro / 100);
+              const premioMantenidos = d.nMantuvieron * ahorroCfg.premio_mantenido;
+              const variableTotal = premioAhorros + premioMantenidos;
+              const totalMaestro = stockCodes.size;
+              const yaLiq = d.evalPeriod ? liquidaciones[d.evalPeriod] : null;
+              const cfgDirty = (parseFloat((cfgDraft.pct || '').replace(',', '.')) || 0) !== ahorroCfg.pct_ahorro
+                || (parseFloat((cfgDraft.mant || '').replace(',', '.')) || 0) !== ahorroCfg.premio_mantenido;
+              const liquidar = async () => {
+                if (isReadOnly || !d.evalPeriod) return;
+                setLiqSaving(true);
+                const payload = {
+                  month: d.evalPeriod, prev_month: d.prevPeriod,
+                  total_ahorro: d.totalAhorro,
+                  insumos_bajaron: d.nBajaron, insumos_mantuvieron: d.nMantuvieron, insumos_aumentaron: d.nAumentaron,
+                  insumos_total: totalMaestro,
+                  pct_ahorro: ahorroCfg.pct_ahorro, premio_mantenido_unit: ahorroCfg.premio_mantenido,
+                  premio_ahorros: premioAhorros, premio_mantenidos: premioMantenidos, variable_total: variableTotal,
+                  liquidado_at: new Date().toISOString(),
+                };
+                const { error } = await supabase.from('compras_ahorro_liquidacion').upsert(payload, { onConflict: 'month' });
+                if (!error) { setLiquidaciones(prev => ({ ...prev, [d.evalPeriod!]: payload })); alert('Liquidación guardada para ' + periodLabel(d.evalPeriod!)); }
+                else alert('No se pudo guardar la liquidación. ¿Corriste compras_ahorros.sql?\n\n' + error.message);
+                setLiqSaving(false);
+              };
               return (
                 <div className="space-y-6">
                   {/* Encabezado + selector de mes */}
@@ -836,8 +910,8 @@ export default function ComprasInformesView({ branches = [], isReadOnly = false 
                           <TrendingDown size={15} /> Ahorros del mes · respecto al mes anterior
                         </h3>
                         <p className="text-[10px] text-text-dim font-bold uppercase mt-1">
-                          Insumos cuyo precio unitario (PPP) BAJÓ en {d.evalPeriod ? periodLabel(d.evalPeriod) : '—'}
-                          {d.prevPeriod ? ` respecto a ${periodLabel(d.prevPeriod)}` : ''}
+                          Variable del encargado de compras · {d.evalPeriod ? periodLabel(d.evalPeriod) : '—'}
+                          {d.prevPeriod ? ` vs ${periodLabel(d.prevPeriod)}` : ''}
                         </p>
                       </div>
                       <div className="flex items-center gap-2">
@@ -852,38 +926,104 @@ export default function ComprasInformesView({ branches = [], isReadOnly = false 
                     </div>
                   </div>
 
-                  {/* Totales + cálculo del variable */}
+                  {/* Conteo de insumos del mes */}
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                    <div className="bg-bg-sidebar border border-border-dim rounded-xl p-4 text-center">
+                      <p className="text-[9px] font-black uppercase tracking-widest text-text-dim">Insumos en el maestro</p>
+                      <p className="text-2xl font-black text-text-main mt-1 font-mono tabular-nums">{totalMaestro}</p>
+                      <p className="text-[8px] text-text-dim font-bold uppercase mt-1">{d.nEvaluados} con compras este mes y el anterior</p>
+                    </div>
+                    <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-xl p-4 text-center">
+                      <p className="text-[9px] font-black uppercase tracking-widest text-emerald-600">Bajaron de precio</p>
+                      <p className="text-2xl font-black text-emerald-600 mt-1 font-mono tabular-nums">{d.nBajaron}</p>
+                      <p className="text-[8px] text-text-dim font-bold uppercase mt-1">var. ≤ −1%</p>
+                    </div>
+                    <div className="bg-sky-500/10 border border-sky-500/30 rounded-xl p-4 text-center">
+                      <p className="text-[9px] font-black uppercase tracking-widest text-sky-600">Mantuvieron precio</p>
+                      <p className="text-2xl font-black text-sky-600 mt-1 font-mono tabular-nums">{d.nMantuvieron}</p>
+                      <p className="text-[8px] text-text-dim font-bold uppercase mt-1">entre −1% y +1%</p>
+                    </div>
+                    <div className="bg-red-500/10 border border-red-500/30 rounded-xl p-4 text-center">
+                      <p className="text-[9px] font-black uppercase tracking-widest text-red-500">Aumentaron</p>
+                      <p className="text-2xl font-black text-red-500 mt-1 font-mono tabular-nums">{d.nAumentaron}</p>
+                      <p className="text-[8px] text-text-dim font-bold uppercase mt-1">var. ≥ +1%</p>
+                    </div>
+                  </div>
+
+                  {/* Configuración fija del variable */}
+                  <div className="bg-bg-sidebar border border-border-dim rounded-xl p-5 shadow-sm">
+                    <h4 className="text-[11px] font-black uppercase text-text-main tracking-wider mb-3">Configuración del variable (fija)</h4>
+                    <div className="flex flex-wrap items-end gap-5">
+                      <div>
+                        <label className="text-[9px] font-black uppercase tracking-widest text-text-dim block mb-1">% sobre ahorros</label>
+                        <div className="flex items-center gap-2">
+                          <input type="number" step="0.1" inputMode="decimal" disabled={isReadOnly}
+                            value={cfgDraft.pct} onChange={e => setCfgDraft(p => ({ ...p, pct: e.target.value }))}
+                            placeholder="ej: 10"
+                            className="w-24 bg-bg-accent border border-border-dim rounded-md px-3 py-2 text-sm font-bold text-text-main font-mono outline-none focus:border-brand-500 disabled:opacity-60" />
+                          <span className="text-base font-black text-text-dim">%</span>
+                        </div>
+                      </div>
+                      <div>
+                        <label className="text-[9px] font-black uppercase tracking-widest text-text-dim block mb-1">$ por insumo mantenido</label>
+                        <div className="flex items-center gap-2">
+                          <span className="text-base font-black text-text-dim">$</span>
+                          <input type="number" step="1" inputMode="decimal" disabled={isReadOnly}
+                            value={cfgDraft.mant} onChange={e => setCfgDraft(p => ({ ...p, mant: e.target.value }))}
+                            placeholder="ej: 500"
+                            className="w-28 bg-bg-accent border border-border-dim rounded-md px-3 py-2 text-sm font-bold text-text-main font-mono outline-none focus:border-brand-500 disabled:opacity-60" />
+                        </div>
+                      </div>
+                      {!isReadOnly && (
+                        <button onClick={saveAhorroCfg} disabled={cfgSaving || !cfgDirty}
+                          className={cn('px-4 py-2 rounded-md text-[10px] font-black uppercase tracking-widest transition-all',
+                            cfgDirty ? 'bg-brand-500 text-black hover:bg-brand-600' : 'bg-bg-accent text-text-dim')}>
+                          {cfgSaving ? 'Guardando…' : cfgDirty ? 'Guardar config.' : 'Guardado'}
+                        </button>
+                      )}
+                    </div>
+                    <p className="text-[8px] text-text-dim font-bold uppercase mt-3 opacity-70">
+                      Estos valores quedan fijos para todos los meses. El % se aplica al ahorro total (insumos que bajaron). El monto fijo se paga por cada insumo que mantuvo su precio (el proveedor no aumentó).
+                    </p>
+                  </div>
+
+                  {/* Cálculo del variable + liquidación */}
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                     <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-xl p-5">
-                      <p className="text-[9px] font-black uppercase tracking-widest text-emerald-600">Ahorro total del mes</p>
-                      <p className="text-2xl font-black text-emerald-600 mt-1 font-mono tabular-nums">{fmt(d.totalAhorro)}</p>
-                      <p className="text-[9px] text-text-dim font-bold uppercase mt-1">{d.rows.length} insumo(s) con baja de precio</p>
+                      <p className="text-[9px] font-black uppercase tracking-widest text-emerald-600">Premio por ahorros</p>
+                      <p className="text-xl font-black text-emerald-600 mt-1 font-mono tabular-nums">{fmt(premioAhorros)}</p>
+                      <p className="text-[8px] text-text-dim font-bold uppercase mt-1">{ahorroCfg.pct_ahorro}% de {fmt(d.totalAhorro)}</p>
                     </div>
-                    <div className="bg-bg-sidebar border border-border-dim rounded-xl p-5">
-                      <p className="text-[9px] font-black uppercase tracking-widest text-text-dim">% a pagar al comprador</p>
-                      <div className="flex items-center gap-2 mt-2">
-                        <input
-                          type="number" step="0.1" inputMode="decimal"
-                          value={ahorroPct}
-                          onChange={e => setAhorroPct(e.target.value)}
-                          placeholder="ej: 10"
-                          className="w-24 bg-bg-accent border border-border-dim rounded-md px-3 py-2 text-sm font-bold text-text-main font-mono outline-none focus:border-brand-500" />
-                        <span className="text-lg font-black text-text-dim">%</span>
-                      </div>
-                      <p className="text-[9px] text-text-dim font-bold uppercase mt-2">sobre el ahorro total</p>
+                    <div className="bg-sky-500/10 border border-sky-500/30 rounded-xl p-5">
+                      <p className="text-[9px] font-black uppercase tracking-widest text-sky-600">Premio por mantenidos</p>
+                      <p className="text-xl font-black text-sky-600 mt-1 font-mono tabular-nums">{fmt(premioMantenidos)}</p>
+                      <p className="text-[8px] text-text-dim font-bold uppercase mt-1">{d.nMantuvieron} × {fmt(ahorroCfg.premio_mantenido)}</p>
                     </div>
-                    <div className="bg-brand-500/10 border border-brand-500/30 rounded-xl p-5">
-                      <p className="text-[9px] font-black uppercase tracking-widest text-brand-500">Variable a pagar</p>
-                      <p className="text-2xl font-black text-brand-500 mt-1 font-mono tabular-nums">{premio != null ? fmt(premio) : '—'}</p>
-                      <p className="text-[9px] text-text-dim font-bold uppercase mt-1">{premio != null ? `${pctNum}% de ${fmt(d.totalAhorro)}` : 'Ingresá un % para calcular'}</p>
+                    <div className="bg-brand-500/10 border border-brand-500/30 rounded-xl p-5 flex flex-col">
+                      <p className="text-[9px] font-black uppercase tracking-widest text-brand-500">Variable total a pagar</p>
+                      <p className="text-2xl font-black text-brand-500 mt-1 font-mono tabular-nums">{fmt(variableTotal)}</p>
+                      {!isReadOnly && (
+                        <button onClick={liquidar} disabled={liqSaving}
+                          className="mt-2 bg-brand-500 text-black px-4 py-2 rounded-md text-[10px] font-black uppercase tracking-widest hover:bg-brand-600 transition-all disabled:opacity-60">
+                          {liqSaving ? 'Guardando…' : yaLiq ? 'Actualizar liquidación' : 'Liquidar este mes'}
+                        </button>
+                      )}
+                      {yaLiq && (
+                        <p className="text-[8px] text-text-dim font-bold uppercase mt-2">
+                          Liquidado: {fmt(Number(yaLiq.variable_total) || 0)}
+                          {yaLiq.liquidado_at ? ` · ${new Date(yaLiq.liquidado_at).toLocaleDateString('es-AR')}` : ''}
+                          {Math.round(Number(yaLiq.variable_total) || 0) !== Math.round(variableTotal) ? ' · difiere del actual' : ''}
+                        </p>
+                      )}
                     </div>
                   </div>
 
                   {/* Tabla de ahorros por insumo */}
                   <div className="bg-bg-sidebar border border-border-dim rounded-xl p-5 shadow-sm">
+                    <h4 className="text-[11px] font-black uppercase text-emerald-600 tracking-wider mb-3">Insumos que bajaron de precio</h4>
                     {d.rows.length === 0 ? (
-                      <div className="py-10 text-center text-text-dim text-[11px] font-black uppercase">
-                        No hubo ahorros este mes respecto al anterior (ningún insumo bajó de precio).
+                      <div className="py-8 text-center text-text-dim text-[11px] font-black uppercase">
+                        Ningún insumo bajó de precio este mes respecto al anterior.
                       </div>
                     ) : (
                       <div className="overflow-x-auto">
@@ -921,8 +1061,51 @@ export default function ComprasInformesView({ branches = [], isReadOnly = false 
                         </table>
                       </div>
                     )}
+                  </div>
+
+                  {/* Tabla de insumos que mantuvieron el precio */}
+                  <div className="bg-bg-sidebar border border-border-dim rounded-xl p-5 shadow-sm">
+                    <h4 className="text-[11px] font-black uppercase text-sky-600 tracking-wider mb-3">Insumos que mantuvieron su precio (sin aumento)</h4>
+                    {d.mantenidos.length === 0 ? (
+                      <div className="py-8 text-center text-text-dim text-[11px] font-black uppercase">
+                        Ningún insumo quedó dentro del rango de ±1% este mes.
+                      </div>
+                    ) : (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left">
+                          <thead>
+                            <tr className="text-[9px] font-black uppercase tracking-wider text-text-dim border-b border-border-dim">
+                              <th className="px-3 py-2">#</th>
+                              <th className="px-3 py-2">Artículo</th>
+                              <th className="px-3 py-2 text-right">Precio {d.prevPeriod ? periodLabel(d.prevPeriod) : 'ant.'}</th>
+                              <th className="px-3 py-2 text-right">Precio {d.evalPeriod ? periodLabel(d.evalPeriod) : 'eval.'}</th>
+                              <th className="px-3 py-2 text-right">Var. %</th>
+                              <th className="px-3 py-2 text-right">Premio $</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-border-dim">
+                            {d.mantenidos.map((r, i) => (
+                              <tr key={r.code} className="text-[11px] font-medium hover:bg-bg-accent/30">
+                                <td className="px-3 py-2 text-text-dim font-mono">{i + 1}</td>
+                                <td className="px-3 py-2 font-bold uppercase text-text-main">{r.desc}</td>
+                                <td className="px-3 py-2 text-right font-mono tabular-nums text-text-dim">{fmt2(r.puPrev)}</td>
+                                <td className="px-3 py-2 text-right font-mono tabular-nums">{fmt2(r.puCur)}</td>
+                                <td className="px-3 py-2 text-right font-mono tabular-nums text-sky-600">{r.varPct > 0 ? '+' : ''}{r.varPct.toFixed(1)}%</td>
+                                <td className="px-3 py-2 text-right font-mono tabular-nums font-black text-sky-600">{fmt(ahorroCfg.premio_mantenido)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                          <tfoot>
+                            <tr className="bg-sky-500/10 border-t-2 border-sky-500/40 text-[12px]">
+                              <td className="px-3 py-2.5 font-black uppercase text-sky-600" colSpan={5}>Premio total por mantenidos</td>
+                              <td className="px-3 py-2.5 text-right font-mono tabular-nums font-black text-sky-600">{fmt(premioMantenidos)}</td>
+                            </tr>
+                          </tfoot>
+                        </table>
+                      </div>
+                    )}
                     <p className="text-[8px] text-text-dim font-bold uppercase mt-3 opacity-70">
-                      Ahorro por insumo = (precio del mes anterior − precio del mes evaluado) × cantidad comprada en el mes evaluado. El precio es el PPP (precio promedio ponderado) = total ÷ cantidad. Sólo se listan los insumos que bajaron de precio respecto al mes anterior.
+                      Ahorro por insumo = (precio mes anterior − precio mes evaluado) × cantidad del mes evaluado. "Mantuvo" = la variación quedó entre −1% y +1% (el proveedor no aumentó). El precio es el PPP (total ÷ cantidad). Sólo entran insumos con compras en ambos meses.
                     </p>
                   </div>
                 </div>
