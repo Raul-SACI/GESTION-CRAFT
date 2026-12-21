@@ -312,6 +312,8 @@ export default function SupervisionsExecutionView({ branches, isReadOnly = false
   const [listBranch, setListBranch] = useState<string>('all');
   const [listForm, setListForm] = useState<string>('all');
   const [flagsBranch, setFlagsBranch] = useState<string>('all');
+  const [flagsForm, setFlagsForm] = useState<string>('all');
+  const [flagsSupervisor, setFlagsSupervisor] = useState<string>('all');
   const [expandedFlag, setExpandedFlag] = useState<string | null>(null);
   const [savingTarget, setSavingTarget] = useState<string | null>(null);
   // Edición de respuestas de una supervisión ya realizada (para corregir banderas).
@@ -459,6 +461,13 @@ export default function SupervisionsExecutionView({ branches, isReadOnly = false
     return Array.from(fs).sort();
   }, [dbResponses, templates]);
 
+  // Supervisores disponibles (para el filtro de la tabla de banderas)
+  const supervisoresDisponibles = useMemo(() => {
+    const ss = new Set<string>();
+    dbResponses.forEach(r => { const n = r.scores?.supervisor?.name; if (n) ss.add(n); });
+    return Array.from(ss).sort();
+  }, [dbResponses]);
+
   // Supervisiones realizadas, aplicando los filtros de la tabla
   const listaFiltrada = useMemo(() => {
     return dbResponses.filter(r => {
@@ -478,6 +487,8 @@ export default function SupervisionsExecutionView({ branches, isReadOnly = false
       .filter(r => !r.annulled)
       .filter(r => flagsMonth === 'all' || String(r.date || '').substring(0, 7) === flagsMonth)
       .filter(r => flagsBranch === 'all' || r.branch_id === flagsBranch)
+      .filter(r => flagsForm === 'all' || (r.scores?.template_name || templates.find(t => t.id === r.checklist_id)?.name || '') === flagsForm)
+      .filter(r => flagsSupervisor === 'all' || (r.scores?.supervisor?.name || '') === flagsSupervisor)
       .map(r => {
         const c = contarPorResponsable(r);
         return {
@@ -491,7 +502,7 @@ export default function SupervisionsExecutionView({ branches, isReadOnly = false
       })
       .filter(f => f.total > 0)
       .sort((a, b) => String(b.date).localeCompare(String(a.date)));
-  }, [dbResponses, flagsMonth, flagsBranch, branches, templates]);
+  }, [dbResponses, flagsMonth, flagsBranch, flagsForm, flagsSupervisor, branches, templates]);
 
   const totalesBanderas = useMemo(() => resumenBanderas.reduce((acc, f) => ({
     soloEnc: acc.soloEnc + f.soloEnc,
@@ -808,6 +819,16 @@ export default function SupervisionsExecutionView({ branches, isReadOnly = false
                 {branches.filter(b => b.id !== 'all').map(b => (
                   <option key={b.id} value={b.id}>{b.name}</option>
                 ))}
+              </select>
+              <select value={flagsForm} onChange={e => setFlagsForm(e.target.value)}
+                className="bg-bg-card border border-border-dim rounded px-3 py-1.5 text-[9px] font-black uppercase text-text-main outline-none focus:border-brand-500 cursor-pointer">
+                <option value="all">Todos los formularios</option>
+                {formulariosDisponibles.map(f => <option key={f} value={f}>{f}</option>)}
+              </select>
+              <select value={flagsSupervisor} onChange={e => setFlagsSupervisor(e.target.value)}
+                className="bg-bg-card border border-border-dim rounded px-3 py-1.5 text-[9px] font-black uppercase text-text-main outline-none focus:border-brand-500 cursor-pointer">
+                <option value="all">Todos los supervisores</option>
+                {supervisoresDisponibles.map(s => <option key={s} value={s}>{s}</option>)}
               </select>
               <select value={flagsMonth} onChange={e => setFlagsMonth(e.target.value)}
                 className="bg-bg-card border border-border-dim rounded px-3 py-1.5 text-[9px] font-black uppercase text-text-main outline-none focus:border-brand-500 cursor-pointer">
