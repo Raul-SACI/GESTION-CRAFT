@@ -1531,6 +1531,8 @@ export default function EncargadoDashboardView({
     const result: Record<string, any> = {};
 
     ['encargado', 'jefe_cocina', 'segundo_cocina', 'cajero'].forEach(role => {
+      // Almacén y Producción no tiene Cajero (ni su premio)
+      if (role === 'cajero' && isAlmacenBranch) return;
       let salesGoal = 4500000;
       let redFlagPenalty = 15000;
       let blackFlagPenalty = 0;
@@ -1703,7 +1705,7 @@ export default function EncargadoDashboardView({
     });
 
     return result;
-  }, [activeConfigs, liveNetSales, liveCmvValue, liveGoogleScore, livePyRestoScore, livePyCafeScore, liveRedFlags, redFlagsDetail, blackFlagsByRole, blackFlagsDuenosDetail, averageStockDeviation, hoursDeviationPct, prizeAdjustments, isSimulationMode, manualRedFlagsOverride, weeklyStockDetail]);
+  }, [activeConfigs, liveNetSales, liveCmvValue, liveGoogleScore, livePyRestoScore, livePyCafeScore, liveRedFlags, redFlagsDetail, blackFlagsByRole, blackFlagsDuenosDetail, averageStockDeviation, hoursDeviationPct, prizeAdjustments, isSimulationMode, manualRedFlagsOverride, weeklyStockDetail, isAlmacenBranch]);
 
   // ===== Cierre de mes =====
   // Los resultados de premios ya no se cargan a mano: salen de acá, que es donde se
@@ -1767,7 +1769,7 @@ export default function EncargadoDashboardView({
     }
 
     const nombreSucursal = branches.find(b => b.id === branchKeyCierre)?.name || branchKeyCierre;
-    const detalle = ['encargado', 'jefe_cocina', 'segundo_cocina', 'cajero'].map(r => {
+    const detalle = ['encargado', 'jefe_cocina', 'segundo_cocina', 'cajero'].filter(r => calculatedPrizesBreakdown[r]).map(r => {
       const bd = calculatedPrizesBreakdown[r];
       return `  - ${bd?.roleLabel || r}: $${(bd?.finalCalculatedPrize || 0).toLocaleString('es-AR')}`;
     }).join('\n');
@@ -1785,7 +1787,7 @@ export default function EncargadoDashboardView({
     setCerrando(true);
     try {
       const ahora = new Date().toISOString();
-      const payloads = ['encargado', 'jefe_cocina', 'segundo_cocina', 'cajero'].map(role => {
+      const payloads = ['encargado', 'jefe_cocina', 'segundo_cocina', 'cajero'].filter(role => calculatedPrizesBreakdown[role]).map(role => {
         const bd = calculatedPrizesBreakdown[role];
         return {
           branch_id: branchKeyCierre,
