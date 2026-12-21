@@ -1072,6 +1072,7 @@ export default function PerformanceAdminView({
       { key: 'segundo_cocina', label: 'Segundo de Cocina' },
     ] as const;
 
+    const esAlmacenPDF = (name: string) => /almac|produc|central/i.test(name || '');
     const repOf = (branchId: string, role: string) =>
       allReports.find(r => r.branch_id === branchId && r.role === role);
     const cfgOf = (branchId: string, role: string) =>
@@ -1123,6 +1124,8 @@ export default function PerformanceAdminView({
       let totalSuc = 0;
       const celdas: string[] = [];
       ROLES.forEach(r => {
+        // Almacén y Producción no tiene Cajero
+        if (r.key === 'cajero' && esAlmacenPDF(b.name)) { celdas.push('-', '-'); return; }
         const rep = repOf(b.id, r.key);
         if (!cerrado || !rep) { celdas.push('-', '-'); return; }
         const net = Number(rep.total_calculated_prize) || 0;        // neto de banderas (lo que se paga)
@@ -1211,6 +1214,8 @@ export default function PerformanceAdminView({
         const cfg = cfgOf(b.id, r.key);
         if (!rep) return;
 
+        // Almacén y Producción no tiene Cajero
+        if (r.key === 'cajero' && esAlmacenPDF(b.name)) return;
         // El cajero se deriva del encargado (20%): sin variables ni banderas propias.
         if (r.key === 'cajero') {
           if (y > PH - 20) { doc.addPage(); y = 20; }
