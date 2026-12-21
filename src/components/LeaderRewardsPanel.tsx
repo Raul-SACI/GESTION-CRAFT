@@ -12,7 +12,8 @@ import {
   Building2,
   FileText,
   AlertCircle,
-  Lock
+  Lock,
+  Copy
 } from 'lucide-react';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
@@ -148,6 +149,51 @@ export default function LeaderRewardsPanel({
       ...prev,
       { id: uuidv4(), month, leaderName: '', sourceRole: 'encargado', percentage: 50, branchIds: [] }
     ]);
+  };
+
+  // Mes anterior en formato YYYY-MM
+  const prevMonthStr = (m: string) => {
+    const [y, mo] = m.split('-').map(Number);
+    const d = new Date(y, (mo - 1) - 1, 1);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  };
+
+  const [copiando, setCopiando] = useState(false);
+
+  // Copia la configuración de premios de líderes del mes anterior al mes actual.
+  // No guarda: deja las reglas cargadas para revisar y tocar "Guardar".
+  const copiarMesAnterior = async () => {
+    const prev = prevMonthStr(month);
+    setCopiando(true);
+    try {
+      const { data } = await supabase
+        .from('performance_leader_configs')
+        .select('*')
+        .eq('month', prev);
+      if (!data || data.length === 0) {
+        alert(`No hay premios de líderes cargados en ${mesLabelPDF(prev)} para copiar.`);
+        return;
+      }
+      if (rules.length > 0 && !window.confirm(
+        `Ya hay ${rules.length} líder(es) cargados en ${mesLabelPDF(month)}.\n\n` +
+        `¿Reemplazarlos por la configuración de ${mesLabelPDF(prev)} (${data.length} líder(es))?`
+      )) return;
+      const copiadas: PerformanceLeaderConfig[] = data.map((r: any) => ({
+        id: uuidv4(),
+        month,
+        leaderName: r.leader_name || '',
+        sourceRole: (r.source_role || 'encargado') as LeaderSourceRole,
+        percentage: Number(r.percentage) || 0,
+        branchIds: Array.isArray(r.branch_ids) ? r.branch_ids : [],
+        branchRoles: (r.branch_roles && typeof r.branch_roles === 'object') ? r.branch_roles : {}
+      }));
+      setRules(copiadas);
+      alert(`Se copiaron ${copiadas.length} líder(es) de ${mesLabelPDF(prev)}. Revisá y tocá "Guardar premios de líderes".`);
+    } catch (e: any) {
+      alert('No se pudo copiar la configuración: ' + (e?.message || 'error desconocido'));
+    } finally {
+      setCopiando(false);
+    }
   };
 
   const updateRule = (id: string, patch: Partial<PerformanceLeaderConfig>) => {
@@ -390,6 +436,16 @@ export default function LeaderRewardsPanel({
           </div>
 
           <button
+            onClick={copiarMesAnterior}
+            disabled={loading || copiando}
+            className="px-3.5 py-1.5 bg-amber-500/10 hover:bg-amber-500 border border-amber-500/30 text-amber-600 hover:text-white rounded text-[11px] font-black uppercase tracking-wider transition-all flex items-center gap-1.5 shadow-sm disabled:opacity-40 cursor-pointer"
+            title={`Copiar la configuración de líderes de ${mesLabelPDF(prevMonthStr(month))}`}
+          >
+            <Copy size={14} className="stroke-[2.5]" />
+            <span>{copiando ? 'Copiando…' : 'Copiar mes anterior'}</span>
+          </button>
+
+          <button
             onClick={exportPDF}
             disabled={loading}
             className="px-3.5 py-1.5 bg-brand-500/10 hover:bg-brand-500 border border-brand-500/20 text-brand-500 hover:text-white rounded text-[11px] font-black uppercase tracking-wider transition-all flex items-center gap-1.5 shadow-sm disabled:opacity-40 cursor-pointer"
@@ -437,12 +493,21 @@ export default function LeaderRewardsPanel({
               <p className="text-[9px] text-text-dim font-bold uppercase tracking-wider text-center max-w-md leading-relaxed">
                 Agregá un líder, elegí el rol del que se suman los premios, el porcentaje y las sucursales.
               </p>
-              <button
-                onClick={addRule}
-                className="mt-1 flex items-center gap-2 bg-amber-500/10 hover:bg-amber-500/20 text-amber-500 border border-amber-500/20 px-4 py-2 rounded text-[10px] font-black uppercase tracking-wider transition-all"
-              >
-                <Plus size={14} /> Agregar Líder
-              </button>
+              <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
+                <button
+                  onClick={addRule}
+                  className="flex items-center gap-2 bg-amber-500/10 hover:bg-amber-500/20 text-amber-500 border border-amber-500/20 px-4 py-2 rounded text-[10px] font-black uppercase tracking-wider transition-all"
+                >
+                  <Plus size={14} /> Agregar Líder
+                </button>
+                <button
+                  onClick={copiarMesAnterior}
+                  disabled={copiando}
+                  className="flex items-center gap-2 bg-blue-500/10 hover:bg-blue-500/20 text-blue-500 border border-blue-500/20 px-4 py-2 rounded text-[10px] font-black uppercase tracking-wider transition-all disabled:opacity-40"
+                >
+                  <Copy size={14} /> {copiando ? 'Copiando…' : `Copiar de ${mesLabelPDF(prevMonthStr(month))}`}
+                </button>
+              </div>
             </div>
           ) : (
             <>
