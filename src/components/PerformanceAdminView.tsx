@@ -1067,6 +1067,7 @@ export default function PerformanceAdminView({
     const sucursalNombre = soloSucursal ? (pdfBranches[0]?.name || 'Sucursal') : '';
     const ROLES = [
       { key: 'encargado', label: 'Encargado' },
+      { key: 'cajero', label: 'Cajero (15%)' },
       { key: 'jefe_cocina', label: 'Jefe de Cocina' },
       { key: 'segundo_cocina', label: 'Segundo de Cocina' },
     ] as const;
@@ -1104,6 +1105,7 @@ export default function PerformanceAdminView({
 
     // Penalidad por banderas de un rol (rojas + negras), según su config y lo congelado al cierre.
     const flagPenaltyOf = (branchId: string, role: string) => {
+      if (role === 'cajero') return 0; // el cajero no descuenta banderas propias (es 15% del encargado)
       const rep = repOf(branchId, role); if (!rep) return 0;
       const cfg = cfgOf(branchId, role);
       const redPen = (Number(rep.red_flags_count) || 0) * (cfg?.red_flag_penalty !== undefined ? Number(cfg.red_flag_penalty) : 15000);
@@ -1113,8 +1115,8 @@ export default function PerformanceAdminView({
     };
 
     // Por cada rol: dos columnas -> "Premio" (bruto, antes de banderas) y "Premio neto de banderas" (lo que se paga).
-    const totalesGross: Record<string, number> = { encargado: 0, jefe_cocina: 0, segundo_cocina: 0 };
-    const totalesNet: Record<string, number> = { encargado: 0, jefe_cocina: 0, segundo_cocina: 0 };
+    const totalesGross: Record<string, number> = Object.fromEntries(ROLES.map(r => [r.key, 0]));
+    const totalesNet: Record<string, number> = Object.fromEntries(ROLES.map(r => [r.key, 0]));
     let totalGeneral = 0;
     const filasResumen = pdfBranches.map(b => {
       const cerrado = cierreDe(b.id);
@@ -1158,14 +1160,18 @@ export default function PerformanceAdminView({
       styles: { fontSize: 7, cellPadding: 2, textColor: DARK as any, lineColor: [235, 236, 238] as any, lineWidth: 0.2 },
       headStyles: { fillColor: BRAND as any, textColor: [255, 255, 255] as any, fontStyle: 'bold', fontSize: 6.5 },
       alternateRowStyles: { fillColor: [249, 250, 251] as any },
-      columnStyles: {
-        0: { fontStyle: 'bold' },
-        1: { fontSize: 6.5 },
-        2: { halign: 'right' }, 3: { halign: 'right', textColor: GREEN as any },
-        4: { halign: 'right' }, 5: { halign: 'right', textColor: GREEN as any },
-        6: { halign: 'right' }, 7: { halign: 'right', textColor: GREEN as any },
-        8: { halign: 'right', fontStyle: 'bold', textColor: GREEN as any },
-      },
+      columnStyles: (() => {
+        const cs: Record<number, any> = { 0: { fontStyle: 'bold' }, 1: { fontSize: 6.5 } };
+        // Por cada rol, dos columnas: "Premio" (bruto) y "Neto de banderas" (verde)
+        ROLES.forEach((_r, i) => {
+          const base = 2 + i * 2;
+          cs[base] = { halign: 'right' };
+          cs[base + 1] = { halign: 'right', textColor: GREEN as any };
+        });
+        // Última columna: "A pagar"
+        cs[2 + ROLES.length * 2] = { halign: 'right', fontStyle: 'bold', textColor: GREEN as any };
+        return cs;
+      })(),
       didParseCell: (d: any) => {
         if (!soloSucursal && d.section === 'body' && d.row.index === filasResumen.length - 1) {
           d.cell.styles.fontStyle = 'bold';
@@ -1204,6 +1210,19 @@ export default function PerformanceAdminView({
         const rep = repOf(b.id, r.key);
         const cfg = cfgOf(b.id, r.key);
         if (!rep) return;
+
+        // El cajero se deriva del encargado (15%): sin variables ni banderas propias.
+        if (r.key === 'cajero') {
+          if (y > PH - 20) { doc.addPage(); y = 20; }
+          doc.setFont(F, 'bold'); doc.setFontSize(9); doc.setTextColor(...DARK);
+          doc.text(r.label, M, y);
+          doc.setFont(F, 'bold'); doc.setFontSize(9); doc.setTextColor(...GREEN);
+          doc.text(`Premio: $${fmt(Number(rep.total_calculated_prize) || 0)}`, PW - M, y, { align: 'right' });
+          doc.setFont(F, 'italic'); doc.setFontSize(7.5); doc.setTextColor(...GRAY);
+          doc.text('15% del premio final del Encargado', M, y + 4);
+          y += 10;
+          return;
+        }
 
         if (y > PH - 45) { doc.addPage(); y = 20; }
         const resultados: any[] = Array.isArray(rep.results) ? rep.results : [];
