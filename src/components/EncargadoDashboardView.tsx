@@ -1530,7 +1530,7 @@ export default function EncargadoDashboardView({
   const calculatedPrizesBreakdown = useMemo(() => {
     const result: Record<string, any> = {};
 
-    ['encargado', 'jefe_cocina', 'segundo_cocina'].forEach(role => {
+    ['encargado', 'jefe_cocina', 'segundo_cocina', 'cajero'].forEach(role => {
       let salesGoal = 4500000;
       let redFlagPenalty = 15000;
       let blackFlagPenalty = 0;
@@ -1547,6 +1547,12 @@ export default function EncargadoDashboardView({
           variablesList = chefConfig.variables || [];
           isMatched = true;
         }
+      } else if (role === 'cajero') {
+        // Derivado del Encargado: el premio del cajero es el 15% del premio del encargado.
+        // No tiene variables propias; se calcula más abajo sobre el final del encargado.
+        const encConfig = activeConfigs.find(c => c.role === 'encargado');
+        if (encConfig) { isMatched = true; }
+        variablesList = [];
       } else {
         const cfg = activeConfigs.find(c => c.role === role);
         if (cfg) {
@@ -1660,6 +1666,10 @@ export default function EncargadoDashboardView({
         const chefPenalty = result['jefe_cocina']?.totalPenaltyVal || 0;
         const chefFinal = Math.max(0, chefRawTotal - chefPenalty);
         finalCalculatedPrize = Math.round(chefFinal * 0.8);
+      } else if (role === 'cajero') {
+        // Cajero obtiene el 15% del premio FINAL del Encargado (ya con descuentos y ajustes).
+        const encFinal = Math.max(0, result['encargado']?.finalCalculatedPrize || 0);
+        finalCalculatedPrize = Math.round(encFinal * 0.15);
       }
 
       // Ajuste manual cargado por administración (excepciones)
@@ -1668,7 +1678,10 @@ export default function EncargadoDashboardView({
       finalCalculatedPrize = Math.max(0, finalCalculatedPrize + ajusteMonto);
 
       result[role] = {
-        roleLabel: role === 'encargado' ? 'Premio Encargado' : role === 'jefe_cocina' ? 'Premio Jefe de Cocina' : 'Premio Segundo de Cocina (80%)',
+        roleLabel: role === 'encargado' ? 'Premio Encargado'
+          : role === 'jefe_cocina' ? 'Premio Jefe de Cocina'
+          : role === 'cajero' ? 'Premio Cajero (15%)'
+          : 'Premio Segundo de Cocina (80%)',
         salesGoal,
         redFlagPenalty,
         blackFlagPenalty,
@@ -1754,7 +1767,7 @@ export default function EncargadoDashboardView({
     }
 
     const nombreSucursal = branches.find(b => b.id === branchKeyCierre)?.name || branchKeyCierre;
-    const detalle = ['encargado', 'jefe_cocina', 'segundo_cocina'].map(r => {
+    const detalle = ['encargado', 'jefe_cocina', 'segundo_cocina', 'cajero'].map(r => {
       const bd = calculatedPrizesBreakdown[r];
       return `  - ${bd?.roleLabel || r}: $${(bd?.finalCalculatedPrize || 0).toLocaleString('es-AR')}`;
     }).join('\n');
@@ -1772,7 +1785,7 @@ export default function EncargadoDashboardView({
     setCerrando(true);
     try {
       const ahora = new Date().toISOString();
-      const payloads = ['encargado', 'jefe_cocina', 'segundo_cocina'].map(role => {
+      const payloads = ['encargado', 'jefe_cocina', 'segundo_cocina', 'cajero'].map(role => {
         const bd = calculatedPrizesBreakdown[role];
         return {
           branch_id: branchKeyCierre,
@@ -2414,7 +2427,7 @@ export default function EncargadoDashboardView({
                   <p className="text-[9px] text-text-dim/70">La administración aún no cargó los objetivos y premios para este mes y sucursal.</p>
                 </div>
               )}
-              {activeConfigs.length > 0 && ['encargado', 'jefe_cocina', 'segundo_cocina'].map(role => {
+              {activeConfigs.length > 0 && ['encargado', 'jefe_cocina', 'segundo_cocina', 'cajero'].map(role => {
                 const breakdown = calculatedPrizesBreakdown[role];
                 if (!breakdown) return null;
 
@@ -2425,6 +2438,9 @@ export default function EncargadoDashboardView({
                         <span className="text-[10px] font-extrabold text-brand-500 uppercase tracking-wider">{breakdown.roleLabel}</span>
                         {role === 'segundo_cocina' && (
                           <span className="block text-[8px] text-text-dim uppercase">80% correspondiente al Jefe</span>
+                        )}
+                        {role === 'cajero' && (
+                          <span className="block text-[8px] text-text-dim uppercase">15% correspondiente al Encargado</span>
                         )}
                       </div>
                       <div className="text-right font-mono flex items-center gap-2">
@@ -2461,7 +2477,7 @@ export default function EncargadoDashboardView({
                     )}
 
                     {/* Show breakdown of target items (only for primary configurations) */}
-                    {role !== 'segundo_cocina' && breakdown.variablesStatus && breakdown.variablesStatus.length > 0 && (
+                    {role !== 'segundo_cocina' && role !== 'cajero' && breakdown.variablesStatus && breakdown.variablesStatus.length > 0 && (
                       <div className="space-y-1 pl-1 bg-bg-accent/40 rounded p-2.5">
                         <p className="text-[7.5px] font-black text-text-dim uppercase tracking-wider mb-1">Desglose de Objetivos:</p>
                         {breakdown.variablesStatus.map((v: any) => {
@@ -2547,6 +2563,13 @@ export default function EncargadoDashboardView({
                     {role === 'segundo_cocina' && breakdown.isMatched && (
                       <div className="text-[8px] text-text-dim bg-bg-accent/40 p-2.5 rounded italic">
                         Calculado mecánicamente de forma transparente sobre la conformación que consiga el Jefe de Cocina. En caso de cumplirse la meta de ventas de la sucursal, se asignará.
+                      </div>
+                    )}
+
+                    {role === 'cajero' && (
+                      <div className="text-[8px] text-text-dim bg-bg-accent/40 p-2.5 rounded italic">
+                        El premio del Cajero es el <strong className="text-text-main">15% del premio final del Encargado</strong>
+                        {' '}(${Math.max(0, calculatedPrizesBreakdown['encargado']?.finalCalculatedPrize || 0).toLocaleString('es-AR')} × 15%). Se actualiza automáticamente según lo que consiga el Encargado.
                       </div>
                     )}
                   </div>
