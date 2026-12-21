@@ -46,7 +46,7 @@ const toNum = (v: any): number => {
 };
 
 // Conceptos de gasto que NO son insumos: se excluyen de la pantalla de Ahorros.
-const EXCLUIR_AHORRO = ['GASTOS DESCARTABLES', 'OTROS GASTOS', 'FLETES'];
+const EXCLUIR_AHORRO = ['GASTOS DESCARTABLES', 'OTROS GASTOS', 'FLETES', 'CONSUMO DE PERSONAL'];
 const esConceptoExcluido = (desc: string) => {
   const n = String(desc || '').toUpperCase();
   return EXCLUIR_AHORRO.some(t => n.includes(t));
@@ -1117,7 +1117,7 @@ export default function ComprasInformesView({ branches = [], isReadOnly = false 
                       </div>
                     )}
                     <p className="text-[8px] text-text-dim font-bold uppercase mt-3 opacity-70">
-                      Ahorro por insumo = (precio mes anterior − precio mes evaluado) × cantidad del mes evaluado. "Mantuvo" = la variación quedó entre −1% y +1% (el proveedor no aumentó). El precio es el PPP (total ÷ cantidad). Sólo entran insumos con compras (unidades) en ambos meses. Se excluyen conceptos que no son insumos: gastos descartables, otros gastos y fletes.
+                      Ahorro por insumo = (precio mes anterior − precio mes evaluado) × cantidad del mes evaluado. "Mantuvo" = la variación quedó entre −1% y +1% (el proveedor no aumentó). El precio es el PPP (total ÷ cantidad). Sólo entran insumos con compras (unidades) en ambos meses. Se excluyen conceptos que no son insumos: gastos descartables, otros gastos, fletes y consumo de personal.
                     </p>
                   </div>
                 </div>
