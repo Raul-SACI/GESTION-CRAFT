@@ -1067,7 +1067,7 @@ export default function PerformanceAdminView({
     const sucursalNombre = soloSucursal ? (pdfBranches[0]?.name || 'Sucursal') : '';
     const ROLES = [
       { key: 'encargado', label: 'Encargado' },
-      { key: 'cajero', label: 'Cajero (15%)' },
+      { key: 'cajero', label: 'Cajero (20%)' },
       { key: 'jefe_cocina', label: 'Jefe de Cocina' },
       { key: 'segundo_cocina', label: 'Segundo de Cocina' },
     ] as const;
@@ -1105,7 +1105,7 @@ export default function PerformanceAdminView({
 
     // Penalidad por banderas de un rol (rojas + negras), según su config y lo congelado al cierre.
     const flagPenaltyOf = (branchId: string, role: string) => {
-      if (role === 'cajero') return 0; // el cajero no descuenta banderas propias (es 15% del encargado)
+      if (role === 'cajero') return 0; // el cajero no descuenta banderas propias (es 20% del encargado)
       const rep = repOf(branchId, role); if (!rep) return 0;
       const cfg = cfgOf(branchId, role);
       const redPen = (Number(rep.red_flags_count) || 0) * (cfg?.red_flag_penalty !== undefined ? Number(cfg.red_flag_penalty) : 15000);
@@ -1211,7 +1211,7 @@ export default function PerformanceAdminView({
         const cfg = cfgOf(b.id, r.key);
         if (!rep) return;
 
-        // El cajero se deriva del encargado (15%): sin variables ni banderas propias.
+        // El cajero se deriva del encargado (20%): sin variables ni banderas propias.
         if (r.key === 'cajero') {
           if (y > PH - 20) { doc.addPage(); y = 20; }
           doc.setFont(F, 'bold'); doc.setFontSize(9); doc.setTextColor(...DARK);
@@ -1219,7 +1219,7 @@ export default function PerformanceAdminView({
           doc.setFont(F, 'bold'); doc.setFontSize(9); doc.setTextColor(...GREEN);
           doc.text(`Premio: $${fmt(Number(rep.total_calculated_prize) || 0)}`, PW - M, y, { align: 'right' });
           doc.setFont(F, 'italic'); doc.setFontSize(7.5); doc.setTextColor(...GRAY);
-          doc.text('15% del premio final del Encargado', M, y + 4);
+          doc.text('20% del premio final del Encargado', M, y + 4);
           y += 10;
           return;
         }

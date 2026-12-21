@@ -1548,7 +1548,7 @@ export default function EncargadoDashboardView({
           isMatched = true;
         }
       } else if (role === 'cajero') {
-        // Derivado del Encargado: el premio del cajero es el 15% del premio del encargado.
+        // Derivado del Encargado: el premio del cajero es el 20% del premio del encargado.
         // No tiene variables propias; se calcula más abajo sobre el final del encargado.
         const encConfig = activeConfigs.find(c => c.role === 'encargado');
         if (encConfig) { isMatched = true; }
@@ -1667,9 +1667,9 @@ export default function EncargadoDashboardView({
         const chefFinal = Math.max(0, chefRawTotal - chefPenalty);
         finalCalculatedPrize = Math.round(chefFinal * 0.8);
       } else if (role === 'cajero') {
-        // Cajero obtiene el 15% del premio FINAL del Encargado (ya con descuentos y ajustes).
+        // Cajero obtiene el 20% del premio FINAL del Encargado (ya con descuentos y ajustes).
         const encFinal = Math.max(0, result['encargado']?.finalCalculatedPrize || 0);
-        finalCalculatedPrize = Math.round(encFinal * 0.15);
+        finalCalculatedPrize = Math.round(encFinal * 0.20);
       }
 
       // Ajuste manual cargado por administración (excepciones)
@@ -1680,7 +1680,7 @@ export default function EncargadoDashboardView({
       result[role] = {
         roleLabel: role === 'encargado' ? 'Premio Encargado'
           : role === 'jefe_cocina' ? 'Premio Jefe de Cocina'
-          : role === 'cajero' ? 'Premio Cajero (15%)'
+          : role === 'cajero' ? 'Premio Cajero (20%)'
           : 'Premio Segundo de Cocina (80%)',
         salesGoal,
         redFlagPenalty,
@@ -2440,7 +2440,7 @@ export default function EncargadoDashboardView({
                           <span className="block text-[8px] text-text-dim uppercase">80% correspondiente al Jefe</span>
                         )}
                         {role === 'cajero' && (
-                          <span className="block text-[8px] text-text-dim uppercase">15% correspondiente al Encargado</span>
+                          <span className="block text-[8px] text-text-dim uppercase">20% correspondiente al Encargado</span>
                         )}
                       </div>
                       <div className="text-right font-mono flex items-center gap-2">
@@ -2568,8 +2568,8 @@ export default function EncargadoDashboardView({
 
                     {role === 'cajero' && (
                       <div className="text-[8px] text-text-dim bg-bg-accent/40 p-2.5 rounded italic">
-                        El premio del Cajero es el <strong className="text-text-main">15% del premio final del Encargado</strong>
-                        {' '}(${Math.max(0, calculatedPrizesBreakdown['encargado']?.finalCalculatedPrize || 0).toLocaleString('es-AR')} × 15%). Se actualiza automáticamente según lo que consiga el Encargado.
+                        El premio del Cajero es el <strong className="text-text-main">20% del premio final del Encargado</strong>
+                        {' '}(${Math.max(0, calculatedPrizesBreakdown['encargado']?.finalCalculatedPrize || 0).toLocaleString('es-AR')} × 20%). Se actualiza automáticamente según lo que consiga el Encargado.
                       </div>
                     )}
                   </div>
