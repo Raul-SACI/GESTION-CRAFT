@@ -143,6 +143,7 @@ export default function SalesView({ branches, selectedBranchId, products, isRead
   const [importing, setImporting] = useState(false);
   
   // Dashboard Filters
+  const [filterYear, setFilterYear] = useState<string>('all');
   const [filterMonth, setFilterMonth] = useState<string>('all');
   const [filterWeek, setFilterWeek] = useState<string>('all');
   
@@ -154,7 +155,15 @@ export default function SalesView({ branches, selectedBranchId, products, isRead
   // Clear selections when filters change
   React.useEffect(() => {
     setSelectedRowIds([]);
-  }, [localBranchId, filterMonth, filterWeek]);
+  }, [localBranchId, filterYear, filterMonth, filterWeek]);
+
+  // Años con datos (de ventas y tickets), para el filtro por año. Más reciente primero.
+  const availableYears = useMemo(() => {
+    const ys = new Set<string>();
+    salesRecords.forEach(r => { if (r.date) ys.add(String(r.date).substring(0, 4)); });
+    allTicketsData.forEach((t: any) => { if (t?.date) ys.add(String(t.date).substring(0, 4)); });
+    return Array.from(ys).filter(Boolean).sort((a, b) => b.localeCompare(a));
+  }, [salesRecords, allTicketsData]);
   
   // Rankings State
   const [rankings, setRankings] = useState<any[]>([]);
@@ -505,6 +514,10 @@ export default function SalesView({ branches, selectedBranchId, products, isRead
       base = base.filter(r => r.branchId === localBranchId);
     }
 
+    if (filterYear !== 'all') {
+      base = base.filter(r => r.date && String(r.date).substring(0, 4) === filterYear);
+    }
+
     if (filterMonth !== 'all') {
       base = base.filter(r => {
         if (!r.date) return false;
@@ -523,7 +536,7 @@ export default function SalesView({ branches, selectedBranchId, products, isRead
     }
 
     return base;
-  }, [salesRecords, localBranchId, filterMonth, filterWeek]);
+  }, [salesRecords, localBranchId, filterYear, filterMonth, filterWeek]);
 
   // Opciones para los desplegables de filtro de la tabla de ranking
   const rkCategoryOptions = useMemo(
@@ -768,9 +781,12 @@ export default function SalesView({ branches, selectedBranchId, products, isRead
     const base = localBranchId !== 'all'
       ? filteredTicketsByHour.filter((t: any) => t.branch_id === localBranchId)
       : filteredTicketsByHour;
-    const byMonth = filterMonth !== 'all'
-      ? base.filter((t: any) => parseInt(String(t.date || '').substring(5,7)).toString() === filterMonth)
+    const byYear = filterYear !== 'all'
+      ? base.filter((t: any) => String(t.date || '').substring(0, 4) === filterYear)
       : base;
+    const byMonth = filterMonth !== 'all'
+      ? byYear.filter((t: any) => parseInt(String(t.date || '').substring(5,7)).toString() === filterMonth)
+      : byYear;
     const byWeek = filterWeek !== 'all'
       ? byMonth.filter((t: any) => String(t.week_number) === filterWeek.replace('Semana ',''))
       : byMonth;
@@ -824,7 +840,7 @@ export default function SalesView({ branches, selectedBranchId, products, isRead
         productRanking: []
       };
     });
-  }, [filteredTicketsByHour, salesRecords, localBranchId, filterMonth, filterWeek]);
+  }, [filteredTicketsByHour, salesRecords, localBranchId, filterYear, filterMonth, filterWeek]);
 
   // Aplica los filtros de columna del historial sobre la lista mostrada.
   const displayedRecords = useMemo(() => {
@@ -1025,10 +1041,10 @@ export default function SalesView({ branches, selectedBranchId, products, isRead
     const today = new Date();
     // Use selected month if filter is active, otherwise default to current month
     const targetMonth = filterMonth !== 'all' ? parseInt(filterMonth) - 1 : today.getUTCMonth();
-    const targetYear = today.getUTCFullYear();
-    
+    const targetYear = filterYear !== 'all' ? parseInt(filterYear) : today.getUTCFullYear();
+
     let targetRecords = groupedDailySales;
-    
+
     // If no month filter is active, we specifically target current month for the projection
     if (filterMonth === 'all') {
       targetRecords = groupedDailySales.filter(day => {
@@ -1050,7 +1066,7 @@ export default function SalesView({ branches, selectedBranchId, products, isRead
     
     const daysInMonth = new Date(targetYear, targetMonth + 1, 0).getDate();
     return (totalNetMonth / uniqueDays) * daysInMonth;
-  }, [groupedDailySales, filterMonth]);
+  }, [groupedDailySales, filterYear, filterMonth]);
 
   const paymentPercentages = useMemo(() => {
     const totalPayments = totals.cash + totals.card + totals.qr;
@@ -1124,12 +1140,15 @@ export default function SalesView({ branches, selectedBranchId, products, isRead
     const branchFiltered = localBranchId !== 'all'
       ? filtered.filter((t: any) => t.branch_id === localBranchId)
       : filtered;
+    const yearFiltered = filterYear !== 'all'
+      ? branchFiltered.filter((t: any) => String(t.date || '').substring(0, 4) === filterYear)
+      : branchFiltered;
     const monthFiltered = filterMonth !== 'all'
-      ? branchFiltered.filter((t: any) => {
+      ? yearFiltered.filter((t: any) => {
           const tMonth = String(t.date || '').substring(5, 7);
           return parseInt(tMonth).toString() === filterMonth;
         })
-      : branchFiltered;
+      : yearFiltered;
 
     // Group by branch + day_name
     const byDay: Record<string, any> = {};
@@ -1162,7 +1181,7 @@ export default function SalesView({ branches, selectedBranchId, products, isRead
     total.ticketAvg = total.orders > 0 ? total.net / total.orders : 0;
 
     return [...rows, total];
-  }, [allTicketsData, appliedHourFrom, appliedHourTo, localBranchId, filterMonth]);
+  }, [allTicketsData, appliedHourFrom, appliedHourTo, localBranchId, filterYear, filterMonth]);
 
   // ── Import full ticket detail from system export (SUCURSAL, FECHA, TURNO, HORA, CUBIERTOS, ORDENES, COBRO, Ventas Brutas, Ventas Netas, IVA)
   const handleImportTicketsExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -2315,6 +2334,22 @@ export default function SalesView({ branches, selectedBranchId, products, isRead
             </select>
           </div>
 
+          <div className="w-32 space-y-1.5">
+            <label className="text-[9px] font-black uppercase text-text-dim tracking-widest flex items-center gap-2">
+              <Calendar size={10} className="text-amber-500" /> Año
+            </label>
+            <select
+              value={filterYear}
+              onChange={(e) => setFilterYear(e.target.value)}
+              className="w-full px-3 py-2 bg-bg-accent border border-border-dim rounded text-text-main text-[10px] font-bold uppercase outline-none focus:border-amber-500"
+            >
+              <option value="all">TODOS</option>
+              {availableYears.map(y => (
+                <option key={y} value={y}>{y}</option>
+              ))}
+            </select>
+          </div>
+
           <div className="w-40 space-y-1.5">
             <label className="text-[9px] font-black uppercase text-text-dim tracking-widest flex items-center gap-2">
               <Calendar size={10} className="text-teal-500" /> Mes
@@ -2359,6 +2394,7 @@ export default function SalesView({ branches, selectedBranchId, products, isRead
 
           <button 
             onClick={() => {
+              setFilterYear('all');
               setFilterMonth('all');
               setFilterWeek('all');
               setHourFrom('00:00');
