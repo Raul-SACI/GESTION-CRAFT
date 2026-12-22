@@ -252,25 +252,33 @@ export default function MktAtencionTab({ branches, month, isReadOnly = false }: 
     return `${ini} al ${finReal} ${mesN}`;
   };
 
-  // Exporta el relevamiento de una fuente a un PDF con el estilo de marca CRAFT.
-  const exportarPDF = (f: Fuente) => {
-    const doc = new jsPDF('l', 'mm', 'a4');
+  const nombrePdf = (f: Fuente) => f.id === 'pedidosya_resto' ? 'PY Restó'
+    : f.id === 'pedidosya_cafe' ? 'PY Café'
+    : f.id === 'pedidosya' ? 'Pedidos Ya' : f.label;
+  // Variación del % negativo vs la semana anterior, en puntos. Texto apto para el PDF
+  // (sin flechas ▲▼ que no existen en las fuentes estándar de jsPDF): el color lo pone
+  // didParseCell según el signo. '-' = mejoró, '+' = empeoró.
+  const deltaTexto = (cur: number | null, prev: number | undefined) => {
+    if (cur === null || prev === undefined) return '—';
+    const dd = Math.round(cur - prev);
+    if (dd === 0) return '=';
+    return `${dd < 0 ? '-' : '+'}${Math.abs(dd)} ${Math.abs(dd) === 1 ? 'pt' : 'pts'}`;
+  };
+
+  // Dibuja en el documento la página (encabezado + tabla) de UNA fuente, con el estilo CRAFT.
+  const renderFuentePdf = (doc: jsPDF, f: Fuente) => {
     const PW = doc.internal.pageSize.getWidth();
     const RED: [number, number, number] = [237, 28, 36];
     const CREAM: [number, number, number] = [247, 243, 236];
     const DARK: [number, number, number] = [55, 55, 55];
-    const nombre = f.id === 'pedidosya_resto' ? 'PY Restó'
-      : f.id === 'pedidosya_cafe' ? 'PY Café'
-      : f.id === 'pedidosya' ? 'Pedidos Ya' : f.label;
 
-    // Encabezado: logotipo CRAFT (texto) + título y rango
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(RED[0], RED[1], RED[2]);
     doc.setFontSize(34);
     doc.text('CRAFT', 14, 23);
     doc.setTextColor(70, 70, 70);
     doc.setFontSize(15);
-    doc.text(`Relevamiento ${nombre}`, PW - 14, 15, { align: 'right' });
+    doc.text(`Relevamiento ${nombrePdf(f)}`, PW - 14, 15, { align: 'right' });
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(13);
     doc.text(rangoPdfLabel(), PW - 14, 22, { align: 'right' });
@@ -280,41 +288,78 @@ export default function MktAtencionTab({ branches, month, isReadOnly = false }: 
       .map(b => ({ b, r: get(f.id, b.id) }))
       .filter(({ r }) => (r.pedidos || 0) > 0 || (r.cantidad || 0) > 0 || (r.comentarios || '').trim() !== '');
 
+    // Columnas: Sucursal · [Cant pedidos] · Reseñas · 5-3 · 2-1 · % NEG · Vs sem. ant. · Comentarios
     const head = conPed
-      ? [['', 'RESEÑAS\n(TOTAL)', '5-3', '2-1', '% NEG', 'COMENTARIOS NEGATIVOS', 'CANT DE\nPEDIDOS']]
-      : [['', 'RESEÑAS\n(TOTAL)', '5-3', '2-1', '% NEG', 'COMENTARIOS NEGATIVOS']];
+      ? [['', 'CANT DE\nPEDIDOS', 'RESEÑAS\n(TOTAL)', '5-3', '2-1', '% NEG', 'VS SEM.\nANT.', 'COMENTARIOS NEGATIVOS']]
+      : [['', 'RESEÑAS\n(TOTAL)', '5-3', '2-1', '% NEG', 'VS SEM.\nANT.', 'COMENTARIOS NEGATIVOS']];
     const body = filas.map(({ b, r }) => {
       const base = conPed ? (r.pedidos || 0) : r.cantidad;
-      const pctNeg = base > 0 ? `${Math.round((r.bajas / base) * 100)}%` : '—';
+      const cur = base > 0 ? (r.bajas / base) * 100 : null;
+      const pctNeg = cur !== null ? `${Math.round(cur)}%` : '—';
+      const vs = deltaTexto(cur, prevNeg[key(f.id, b.id)]);
       const name = b.name.replace(/^craft\s+/i, '').toUpperCase();
-      const row = [name, String(r.cantidad || 0), String(r.altas || 0), String(r.bajas || 0), pctNeg, r.comentarios || ''];
-      if (conPed) row.push(String(r.pedidos || 0));
-      return row;
+      return conPed
+        ? [name, String(r.pedidos || 0), String(r.cantidad || 0), String(r.altas || 0), String(r.bajas || 0), pctNeg, vs, r.comentarios || '']
+        : [name, String(r.cantidad || 0), String(r.altas || 0), String(r.bajas || 0), pctNeg, vs, r.comentarios || ''];
     });
+    const vsIdx = conPed ? 6 : 5;
+    const columnStyles: any = conPed ? {
+      0: { fillColor: RED, textColor: [255, 255, 255], fontStyle: 'bold', halign: 'center', cellWidth: 28, fontSize: 9 },
+      1: { halign: 'center', cellWidth: 23, fontSize: 14, fontStyle: 'bold', textColor: [70, 70, 70] },
+      2: { halign: 'center', cellWidth: 22, fontSize: 13, fontStyle: 'bold', textColor: [70, 70, 70] },
+      3: { halign: 'center', cellWidth: 13, fontSize: 13, fontStyle: 'bold', textColor: [70, 70, 70] },
+      4: { halign: 'center', cellWidth: 13, fontSize: 13, fontStyle: 'bold', textColor: [70, 70, 70] },
+      5: { halign: 'center', cellWidth: 15, fontSize: 11, fontStyle: 'bold', textColor: RED },
+      6: { halign: 'center', cellWidth: 17, fontSize: 9, fontStyle: 'bold' },
+      7: { halign: 'left', fontSize: 7.5, textColor: [95, 65, 65] },
+    } : {
+      0: { fillColor: RED, textColor: [255, 255, 255], fontStyle: 'bold', halign: 'center', cellWidth: 30, fontSize: 9 },
+      1: { halign: 'center', cellWidth: 24, fontSize: 13, fontStyle: 'bold', textColor: [70, 70, 70] },
+      2: { halign: 'center', cellWidth: 16, fontSize: 13, fontStyle: 'bold', textColor: [70, 70, 70] },
+      3: { halign: 'center', cellWidth: 16, fontSize: 13, fontStyle: 'bold', textColor: [70, 70, 70] },
+      4: { halign: 'center', cellWidth: 16, fontSize: 11, fontStyle: 'bold', textColor: RED },
+      5: { halign: 'center', cellWidth: 17, fontSize: 9, fontStyle: 'bold' },
+      6: { halign: 'left', fontSize: 7.5, textColor: [95, 65, 65] },
+    };
 
     autoTable(doc, {
       head, body, startY: 30, theme: 'grid',
       styles: { font: 'helvetica', fontSize: 8, cellPadding: 2.5, lineColor: [255, 255, 255], lineWidth: 0.7, textColor: DARK, valign: 'middle', fillColor: CREAM },
       headStyles: { fillColor: RED, textColor: [255, 255, 255], fontStyle: 'bold', fontSize: 9, halign: 'center', valign: 'middle' },
-      columnStyles: {
-        0: { fillColor: RED, textColor: [255, 255, 255], fontStyle: 'bold', halign: 'center', cellWidth: 30, fontSize: 9 },
-        1: { halign: 'center', cellWidth: 24, fontSize: 13, fontStyle: 'bold', textColor: [70, 70, 70] },
-        2: { halign: 'center', cellWidth: 16, fontSize: 13, fontStyle: 'bold', textColor: [70, 70, 70] },
-        3: { halign: 'center', cellWidth: 16, fontSize: 13, fontStyle: 'bold', textColor: [70, 70, 70] },
-        4: { halign: 'center', cellWidth: 18, fontSize: 11, fontStyle: 'bold', textColor: RED },
-        5: { halign: 'left', fontSize: 7.5, textColor: [95, 65, 65] },
-        ...(conPed ? { 6: { halign: 'center', cellWidth: 26, fontSize: 14, fontStyle: 'bold', textColor: [70, 70, 70] } } : {}),
-      },
+      columnStyles,
       margin: { left: 14, right: 14 },
+      // Color de la columna "Vs sem. ant.": verde si mejoró (-), rojo si empeoró (+), gris si = o sin dato.
+      didParseCell: (data: any) => {
+        if (data.section === 'body' && data.column.index === vsIdx) {
+          const t = String(data.cell.raw || '');
+          data.cell.styles.textColor = t.startsWith('-') ? [16, 150, 80] : t.startsWith('+') ? [220, 30, 40] : [150, 150, 150];
+        }
+      },
     });
 
     const finalY = (doc as any).lastAutoTable?.finalY || 30;
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7);
     doc.setTextColor(130, 130, 130);
-    doc.text('% NEG = reseñas negativas (2-1 estrellas) / ' + (conPed ? 'total de pedidos' : 'total de reseñas') + '.', 14, finalY + 6);
+    doc.text('% NEG = reseñas negativas (2-1 estrellas) / ' + (conPed ? 'total de pedidos' : 'total de reseñas') + '.   VS SEM. ANT. = cambio en puntos vs la semana anterior (verde = mejoró, rojo = empeoró).', 14, finalY + 6);
+  };
 
-    doc.save(`Relevamiento_${nombre.replace(/[^\w]+/g, '_')}_${month}_${semana === 0 ? 'mensual' : 'sem' + semana}.pdf`);
+  // Exporta UNA fuente a PDF.
+  const exportarPDF = (f: Fuente) => {
+    const doc = new jsPDF('l', 'mm', 'a4');
+    renderFuentePdf(doc, f);
+    doc.save(`Relevamiento_${nombrePdf(f).replace(/[^\w]+/g, '_')}_${month}_${semana === 0 ? 'mensual' : 'sem' + semana}.pdf`);
+  };
+
+  // Exporta TODAS las fuentes con reseñas (Google, Pedidos Ya Resto/Café, etc.) en un solo archivo.
+  const exportarPDFTotal = () => {
+    const doc = new jsPDF('l', 'mm', 'a4');
+    const conReseñas = fuentes.filter(f => f.conEstrellas);
+    conReseñas.forEach((f, i) => {
+      if (i > 0) doc.addPage();
+      renderFuentePdf(doc, f);
+    });
+    doc.save(`Relevamiento_TOTAL_${month}_${semana === 0 ? 'mensual' : 'sem' + semana}.pdf`);
   };
   const numInp = 'w-16 bg-bg-card border border-border-dim rounded px-1.5 py-1 text-[11px] font-mono font-bold text-text-main outline-none focus:border-brand-500 text-center';
 
@@ -322,18 +367,25 @@ export default function MktAtencionTab({ branches, month, isReadOnly = false }: 
   const editable = !isReadOnly && !mensual;
   return (
     <div className="space-y-4">
-      <div className="flex items-center gap-1 flex-wrap bg-bg-accent/30 p-1 rounded-lg border border-border-dim/60 w-fit">
-        {[1, 2, 3, 4].map(w => (
-          <button key={w} onClick={() => setSemana(w)}
-            className={cn('px-2.5 py-1.5 text-[10px] font-black uppercase rounded', semana === w ? 'bg-brand-500 text-white' : 'text-text-dim hover:text-text-main')}>
-            Sem {w} <span className="opacity-60">({SEM_RANGO[w - 1]})</span>
+      <div className="flex items-center justify-between flex-wrap gap-2">
+        <div className="flex items-center gap-1 flex-wrap bg-bg-accent/30 p-1 rounded-lg border border-border-dim/60 w-fit">
+          {[1, 2, 3, 4].map(w => (
+            <button key={w} onClick={() => setSemana(w)}
+              className={cn('px-2.5 py-1.5 text-[10px] font-black uppercase rounded', semana === w ? 'bg-brand-500 text-white' : 'text-text-dim hover:text-text-main')}>
+              Sem {w} <span className="opacity-60">({SEM_RANGO[w - 1]})</span>
+            </button>
+          ))}
+          <button onClick={() => setSemana(0)}
+            className={cn('px-2.5 py-1.5 text-[10px] font-black uppercase rounded', mensual ? 'bg-brand-500 text-white' : 'text-text-dim hover:text-text-main')}>
+            Mensual <span className="opacity-60">(todas)</span>
           </button>
-        ))}
-        <button onClick={() => setSemana(0)}
-          className={cn('px-2.5 py-1.5 text-[10px] font-black uppercase rounded', mensual ? 'bg-brand-500 text-white' : 'text-text-dim hover:text-text-main')}>
-          Mensual <span className="opacity-60">(todas)</span>
+          {loading && <Loader2 size={14} className="animate-spin text-brand-500 ml-1" />}
+        </div>
+        <button type="button" onClick={exportarPDFTotal}
+          title="Exportar todas las fuentes (Google, Pedidos Ya Resto/Café…) en un solo PDF"
+          className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider text-white bg-brand-500 hover:bg-brand-600 rounded-lg px-3 py-2 transition-colors shadow-sm">
+          <Download size={14} /> PDF Total
         </button>
-        {loading && <Loader2 size={14} className="animate-spin text-brand-500 ml-1" />}
       </div>
       {mensual && <p className="text-[10px] text-text-dim font-bold uppercase -mt-1">Suma de las 4 semanas del mes · solo lectura. Los comentarios se concatenan.</p>}
 
