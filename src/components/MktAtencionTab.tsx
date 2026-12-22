@@ -236,9 +236,13 @@ export default function MktAtencionTab({ branches, month, isReadOnly = false }: 
               {f.conEstrellas && <>
                 <th className="p-2.5 text-center text-[9px] font-black uppercase tracking-widest">Reseñas</th>
                 <th className="p-2.5 text-center text-[9px] font-black uppercase tracking-widest">5-3 ★</th>
-                <th className="p-2.5 text-center text-[9px] font-black uppercase tracking-widest">%</th>
+                <th className="p-2.5 text-center text-[9px] font-black uppercase tracking-widest" title="Reseñas 5-3★ ÷ total de reseñas">%
+                  <span className="block text-[7px] font-bold text-text-dim/70 normal-case tracking-normal">÷ reseñas</span>
+                </th>
                 <th className="p-2.5 text-center text-[9px] font-black uppercase tracking-widest">2-1 ★</th>
-                <th className="p-2.5 text-center text-[9px] font-black uppercase tracking-widest">%</th>
+                <th className="p-2.5 text-center text-[9px] font-black uppercase tracking-widest" title={f.conPedidos ? 'Reseñas 2-1★ ÷ total de pedidos' : 'Reseñas 2-1★ ÷ total de reseñas'}>%
+                  <span className="block text-[7px] font-bold text-text-dim/70 normal-case tracking-normal">{f.conPedidos ? '÷ pedidos' : '÷ reseñas'}</span>
+                </th>
               </>}
               <th className="p-2.5 text-left text-[9px] font-black uppercase tracking-widest">Comentarios negativos / quejas / sugerencias</th>
             </tr></thead>
@@ -254,7 +258,8 @@ export default function MktAtencionTab({ branches, month, isReadOnly = false }: 
                       <td className="p-2.5 text-center"><input type="number" disabled={!editable} className={numInp} value={r.altas || ''} onChange={e => set(f.id, b.id, { altas: parseInt(e.target.value) || 0 })} /></td>
                       <td className="p-2.5 text-center font-mono text-emerald-500 font-bold">{pct(r.altas, r.cantidad)}</td>
                       <td className="p-2.5 text-center"><input type="number" disabled={!editable} className={numInp} value={r.bajas || ''} onChange={e => set(f.id, b.id, { bajas: parseInt(e.target.value) || 0 })} /></td>
-                      <td className="p-2.5 text-center font-mono text-red-500 font-bold">{pct(r.bajas, r.cantidad)}</td>
+                      {/* % negativas: sobre el TOTAL DE PEDIDOS cuando la fuente tiene pedidos (Pedidos Ya); si no, sobre reseñas */}
+                      <td className="p-2.5 text-center font-mono text-red-500 font-bold">{pct(r.bajas, f.conPedidos ? (r.pedidos || 0) : r.cantidad)}</td>
                     </>}
                     <td className="p-2.5">
                       <button type="button" onClick={() => setModal({ f: f.id, b: b.id, bn: b.name, fl: f.label })}
@@ -269,6 +274,11 @@ export default function MktAtencionTab({ branches, month, isReadOnly = false }: 
               })}
             </tbody>
           </table>
+          {f.conEstrellas && (
+            <p className="px-4 py-2 text-[8px] text-text-dim font-bold uppercase tracking-wide border-t border-border-dim/50 opacity-70">
+              % positivas (5-3★) = reseñas 5-3★ ÷ total de reseñas · % negativas (2-1★) = reseñas 2-1★ ÷ {f.conPedidos ? 'total de pedidos' : 'total de reseñas'}
+            </p>
+          )}
         </div>
       ))}
 
