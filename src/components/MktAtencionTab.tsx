@@ -59,14 +59,54 @@ export default function MktAtencionTab({ branches, month, isReadOnly = false }: 
   const [modal, setModal] = useState<{ f: string; b: string; bn: string; fl: string } | null>(null);
 
   const key = (f: string, b: string) => `${f}|${b}`;
+  // % negativo de la semana ANTERIOR por `${fuente}|${branchId}`, para comparar la evolución.
+  const [prevNeg, setPrevNeg] = useState<Record<string, number>>({});
   // Filas que existen en la base para la semana actual. Al guardar, una fila que se
   // vació hay que BORRARLA (si no, el upsert la omite y reaparece al recargar).
   const loadedKeysRef = useRef<Set<string>>(new Set());
+
+  // % negativo (2-1★) de una semana puntual, por fuente|sucursal. Para Pedidos Ya el
+  // denominador es "pedidos" (autocompletado desde py_comercial_periodo si aplica); para
+  // el resto, el total de reseñas. Se usa para comparar contra la semana anterior.
+  const fetchWeekNegPct = async (w: number): Promise<Record<string, number>> => {
+    const out: Record<string, number> = {};
+    if (w < 1) return out;
+    const { data: rows } = await supabase.from('mkt_atencion_cliente').select('*').eq('anio', anio).eq('mes', mes).eq('semana', w);
+    const base: Record<string, { bajas: number; cantidad: number; pedidos: number }> = {};
+    ((rows as any[]) || []).forEach(r => {
+      base[key(r.fuente, r.branch_id)] = { bajas: Number(r.estrellas_bajas) || 0, cantidad: Number(r.cantidad) || 0, pedidos: Number(r.pedidos) || 0 };
+    });
+    try {
+      const { data: pyRows } = await supabase.from('py_comercial_periodo')
+        .select('sucursal, marca, pedidos, semana').eq('anio', anio).eq('mes', mes).eq('semana', w);
+      const pyByLoc: Record<string, { Craft: number; 'Craft Café': number }> = {};
+      ((pyRows as any[]) || []).forEach(r => {
+        const loc = canonKey(r.sucursal); const mk = deriveMarca(r.sucursal);
+        const e = (pyByLoc[loc] ||= { Craft: 0, 'Craft Café': 0 }); e[mk] += Number(r.pedidos) || 0;
+      });
+      operative.forEach(b => {
+        const e = pyByLoc[canonKey(b.name)]; if (!e) return;
+        const applyPed = (fid: string, ped: number) => { if (ped > 0) { const k = key(fid, b.id); base[k] = { ...(base[k] || { bajas: 0, cantidad: 0, pedidos: 0 }), pedidos: ped }; } };
+        if (month >= SPLIT_PY_FROM) { applyPed('pedidosya_resto', e.Craft); applyPed('pedidosya_cafe', e['Craft Café']); }
+        else applyPed('pedidosya', e.Craft + e['Craft Café']);
+      });
+    } catch { /* py opcional */ }
+    fuentes.forEach(f => {
+      operative.forEach(b => {
+        const d = base[key(f.id, b.id)]; if (!d) return;
+        const denom = f.conPedidos ? d.pedidos : d.cantidad;
+        if (denom > 0) out[key(f.id, b.id)] = (d.bajas / denom) * 100;
+      });
+    });
+    return out;
+  };
 
   const cargar = async () => {
     setLoading(true);
     try {
       const mensual = semana === 0; // pestaña "Mensual" = suma de todas las semanas
+      // Comparación con la semana anterior (solo en vista semanal, de la semana 2 en adelante).
+      setPrevNeg(!mensual && semana >= 2 ? await fetchWeekNegPct(semana - 1) : {});
       let q = supabase.from('mkt_atencion_cliente').select('*').eq('anio', anio).eq('mes', mes);
       if (!mensual) q = q.eq('semana', semana);
       const { data: rows } = await q;
@@ -333,6 +373,11 @@ export default function MktAtencionTab({ branches, month, isReadOnly = false }: 
             <tbody>
               {operative.map(b => {
                 const r = get(f.id, b.id);
+                // % negativo actual y comparación vs la semana anterior (en puntos porcentuales)
+                const baseNeg = f.conPedidos ? (r.pedidos || 0) : r.cantidad;
+                const curNeg = baseNeg > 0 ? (r.bajas / baseNeg) * 100 : null;
+                const prev = prevNeg[key(f.id, b.id)];
+                const delta = (!mensual && semana >= 2 && curNeg !== null && prev !== undefined) ? curNeg - prev : null;
                 return (
                   <tr key={b.id} className="border-t border-border-dim/25">
                     <td className="p-2.5 text-left font-bold text-text-main whitespace-nowrap">{b.name}</td>
@@ -343,7 +388,17 @@ export default function MktAtencionTab({ branches, month, isReadOnly = false }: 
                       <td className="p-2.5 text-center font-mono text-emerald-500 font-bold">{pct(r.altas, r.cantidad)}</td>
                       <td className="p-2.5 text-center"><input type="number" disabled={!editable} className={numInp} value={r.bajas || ''} onChange={e => set(f.id, b.id, { bajas: parseInt(e.target.value) || 0 })} /></td>
                       {/* % negativas: sobre el TOTAL DE PEDIDOS cuando la fuente tiene pedidos (Pedidos Ya); si no, sobre reseñas */}
-                      <td className="p-2.5 text-center font-mono text-red-500 font-bold">{pct(r.bajas, f.conPedidos ? (r.pedidos || 0) : r.cantidad)}</td>
+                      <td className="p-2.5 text-center">
+                        <div className="font-mono text-red-500 font-bold">{pct(r.bajas, baseNeg)}</div>
+                        {delta !== null && (
+                          <div
+                            title={`Semana ${semana - 1}: ${prev.toFixed(0)}% · ${delta < 0 ? 'bajó' : delta > 0 ? 'subió' : 'igual'} ${Math.abs(delta).toFixed(0)} pts`}
+                            className={cn('text-[8px] font-black mt-0.5 leading-tight', Math.round(delta) < 0 ? 'text-emerald-500' : Math.round(delta) > 0 ? 'text-red-500' : 'text-text-dim')}>
+                            {Math.round(delta) < 0 ? '▼' : Math.round(delta) > 0 ? '▲' : '='} {Math.abs(Math.round(delta))} pts
+                            <span className="block text-[6px] text-text-dim/70 normal-case tracking-normal">vs sem {semana - 1}</span>
+                          </div>
+                        )}
+                      </td>
                     </>}
                     <td className="p-2.5">
                       <button type="button" onClick={() => setModal({ f: f.id, b: b.id, bn: b.name, fl: f.label })}
@@ -360,7 +415,7 @@ export default function MktAtencionTab({ branches, month, isReadOnly = false }: 
           </table>
           {f.conEstrellas && (
             <p className="px-4 py-2 text-[8px] text-text-dim font-bold uppercase tracking-wide border-t border-border-dim/50 opacity-70">
-              % positivas (5-3★) = reseñas 5-3★ ÷ total de reseñas · % negativas (2-1★) = reseñas 2-1★ ÷ {f.conPedidos ? 'total de pedidos' : 'total de reseñas'}
+              % positivas (5-3★) = reseñas 5-3★ ÷ total de reseñas · % negativas (2-1★) = reseñas 2-1★ ÷ {f.conPedidos ? 'total de pedidos' : 'total de reseñas'} · ▼ verde = mejoró / ▲ rojo = empeoró vs la semana anterior
             </p>
           )}
         </div>
