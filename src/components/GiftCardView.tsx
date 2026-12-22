@@ -80,20 +80,20 @@ export default function GiftCardView({ isReadOnly, currentUser }: { isReadOnly?:
     };
 
     // FELICIDADES (para): caja x 66-1377, y 628-972; rótulo hasta ~735
-    enCaja(rec.para, 721, 745, 960, 1210, 96);
+    enCaja(rec.para, 721, 740, 905, 1210, 112);
     // DE (de parte de): caja x 1415-2694, y 628-972
-    enCaja(rec.de_parte_de, 2054, 745, 960, 1200, 80);
+    enCaja(rec.de_parte_de, 2054, 740, 905, 1200, 96);
     // TU REGALO ES (regalo): caja x 66-2703, y 1006-1351; rótulo hasta ~1118
-    enCaja(rec.regalo, 1384, 1128, 1340, 2560, 88);
+    enCaja(rec.regalo, 1384, 1120, 1300, 2560, 104);
 
     // FECHA DE EMISIÓN: dentro del corchete inferior [  ] (x 869-1294, línea y ~1620-1667)
     doc.setTextColor(255, 255, 255);
-    doc.setFontSize(40);
-    doc.text(fmtDMY(rec.fecha_emision), 1081, 1657, { align: 'center' });
+    doc.setFontSize(52);
+    doc.text(fmtDMY(rec.fecha_emision), 1081, 1662, { align: 'center' });
 
     // CÓDIGO: discreto, en la franja roja entre las cajas y el pie, en blanco
-    doc.setFontSize(30);
-    doc.text(`CÓDIGO: ${rec.codigo}`, 90, 1455);
+    doc.setFontSize(40);
+    doc.text(`CÓDIGO: ${rec.codigo}`, 90, 1458);
 
     return doc;
   };
