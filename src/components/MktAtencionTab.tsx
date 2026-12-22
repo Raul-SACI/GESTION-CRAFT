@@ -6,12 +6,15 @@
  * Tabla: mkt_atencion_cliente (RLS desactivado). Único por (anio,mes,semana,fuente,branch_id).
  */
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { Star, Save, Loader2, X, Maximize2 } from 'lucide-react';
+import { Star, Save, Loader2, X, Maximize2, Download } from 'lucide-react';
+import jsPDF from 'jspdf';
+import autoTable from 'jspdf-autotable';
 import { cn } from '@/src/lib/utils';
 import { supabase } from '../lib/supabase';
 import { Branch } from '../types';
 
 const SEM_RANGO = ['1-7', '8-14', '15-21', '22-fin'];
+const MESES_PDF = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
 type Row = { pedidos: number; cantidad: number; altas: number; bajas: number; comentarios: string };
 type Fuente = { id: string; label: string; color: string; conEstrellas: boolean; conPedidos?: boolean };
 // Desde este mes (inclusive), Pedidos Ya se carga SEPARADO por marca: Resto y Café.
@@ -199,6 +202,80 @@ export default function MktAtencionTab({ branches, month, isReadOnly = false }: 
   };
 
   const pct = (n: number, tot: number) => tot > 0 ? `${((n / tot) * 100).toFixed(0)}%` : '—';
+
+  // Rango de fechas de la semana/mes para el encabezado del PDF (ej. "15 al 21 Diciembre").
+  const rangoPdfLabel = () => {
+    const mesN = MESES_PDF[(mes || 1) - 1];
+    if (semana === 0) return `Mensual · ${mesN}`;
+    const [ini, fin] = SEM_RANGO[semana - 1].split('-');
+    const finReal = fin === 'fin' ? String(new Date(anio, mes, 0).getDate()) : fin;
+    return `${ini} al ${finReal} ${mesN}`;
+  };
+
+  // Exporta el relevamiento de una fuente a un PDF con el estilo de marca CRAFT.
+  const exportarPDF = (f: Fuente) => {
+    const doc = new jsPDF('l', 'mm', 'a4');
+    const PW = doc.internal.pageSize.getWidth();
+    const RED: [number, number, number] = [237, 28, 36];
+    const CREAM: [number, number, number] = [247, 243, 236];
+    const DARK: [number, number, number] = [55, 55, 55];
+    const nombre = f.id === 'pedidosya_resto' ? 'PY Restó'
+      : f.id === 'pedidosya_cafe' ? 'PY Café'
+      : f.id === 'pedidosya' ? 'Pedidos Ya' : f.label;
+
+    // Encabezado: logotipo CRAFT (texto) + título y rango
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(RED[0], RED[1], RED[2]);
+    doc.setFontSize(34);
+    doc.text('CRAFT', 14, 23);
+    doc.setTextColor(70, 70, 70);
+    doc.setFontSize(15);
+    doc.text(`Relevamiento ${nombre}`, PW - 14, 15, { align: 'right' });
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(13);
+    doc.text(rangoPdfLabel(), PW - 14, 22, { align: 'right' });
+
+    const conPed = !!f.conPedidos;
+    const filas = operative
+      .map(b => ({ b, r: get(f.id, b.id) }))
+      .filter(({ r }) => (r.pedidos || 0) > 0 || (r.cantidad || 0) > 0 || (r.comentarios || '').trim() !== '');
+
+    const head = conPed
+      ? [['', 'RESEÑAS\n(TOTAL)', '5-3', '2-1', '% NEG', 'COMENTARIOS NEGATIVOS', 'CANT DE\nPEDIDOS']]
+      : [['', 'RESEÑAS\n(TOTAL)', '5-3', '2-1', '% NEG', 'COMENTARIOS NEGATIVOS']];
+    const body = filas.map(({ b, r }) => {
+      const base = conPed ? (r.pedidos || 0) : r.cantidad;
+      const pctNeg = base > 0 ? `${Math.round((r.bajas / base) * 100)}%` : '—';
+      const name = b.name.replace(/^craft\s+/i, '').toUpperCase();
+      const row = [name, String(r.cantidad || 0), String(r.altas || 0), String(r.bajas || 0), pctNeg, r.comentarios || ''];
+      if (conPed) row.push(String(r.pedidos || 0));
+      return row;
+    });
+
+    autoTable(doc, {
+      head, body, startY: 30, theme: 'grid',
+      styles: { font: 'helvetica', fontSize: 8, cellPadding: 2.5, lineColor: [255, 255, 255], lineWidth: 0.7, textColor: DARK, valign: 'middle', fillColor: CREAM },
+      headStyles: { fillColor: RED, textColor: [255, 255, 255], fontStyle: 'bold', fontSize: 9, halign: 'center', valign: 'middle' },
+      columnStyles: {
+        0: { fillColor: RED, textColor: [255, 255, 255], fontStyle: 'bold', halign: 'center', cellWidth: 30, fontSize: 9 },
+        1: { halign: 'center', cellWidth: 24, fontSize: 13, fontStyle: 'bold', textColor: [70, 70, 70] },
+        2: { halign: 'center', cellWidth: 16, fontSize: 13, fontStyle: 'bold', textColor: [70, 70, 70] },
+        3: { halign: 'center', cellWidth: 16, fontSize: 13, fontStyle: 'bold', textColor: [70, 70, 70] },
+        4: { halign: 'center', cellWidth: 18, fontSize: 11, fontStyle: 'bold', textColor: RED },
+        5: { halign: 'left', fontSize: 7.5, textColor: [95, 65, 65] },
+        ...(conPed ? { 6: { halign: 'center', cellWidth: 26, fontSize: 14, fontStyle: 'bold', textColor: [70, 70, 70] } } : {}),
+      },
+      margin: { left: 14, right: 14 },
+    });
+
+    const finalY = (doc as any).lastAutoTable?.finalY || 30;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7);
+    doc.setTextColor(130, 130, 130);
+    doc.text('% NEG = reseñas negativas (2-1 estrellas) / ' + (conPed ? 'total de pedidos' : 'total de reseñas') + '.', 14, finalY + 6);
+
+    doc.save(`Relevamiento_${nombre.replace(/[^\w]+/g, '_')}_${month}_${semana === 0 ? 'mensual' : 'sem' + semana}.pdf`);
+  };
   const numInp = 'w-16 bg-bg-card border border-border-dim rounded px-1.5 py-1 text-[11px] font-mono font-bold text-text-main outline-none focus:border-brand-500 text-center';
 
   const mensual = semana === 0;
@@ -225,6 +302,13 @@ export default function MktAtencionTab({ branches, month, isReadOnly = false }: 
           <div className="px-4 pt-3 pb-2 flex items-center gap-2 border-b border-border-dim/50">
             <Star size={14} className={f.color} />
             <h3 className={cn('text-[12px] font-black uppercase tracking-wider', f.color)}>{f.label}</h3>
+            {f.conEstrellas && (
+              <button type="button" onClick={() => exportarPDF(f)}
+                title="Exportar este relevamiento a PDF"
+                className="ml-auto flex items-center gap-1 text-[10px] font-black uppercase tracking-wider text-brand-500 hover:text-brand-600 border border-brand-500/40 hover:border-brand-500 rounded px-2 py-1 transition-colors">
+                <Download size={13} /> PDF
+              </button>
+            )}
           </div>
           <table className="w-full text-[12px] border-collapse min-w-[720px]">
             <thead><tr className="bg-bg-accent/20 text-text-dim">
