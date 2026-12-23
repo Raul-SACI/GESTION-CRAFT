@@ -49,10 +49,11 @@ const toNum = (v: any): number => {
 const EXCLUIR_AHORRO = ['GASTOS DESCARTABLES', 'OTROS GASTOS', 'FLETES', 'CONSUMO DE PERSONAL'];
 const esConceptoExcluido = (desc: string) => {
   const n = String(desc || '').trim().toUpperCase();
-  // Artículos "Pack..." (combos/packs): el encargado de compras no influye en su precio.
-  if (/^PACK(?![A-Z])/.test(n)) return true;
   return EXCLUIR_AHORRO.some(t => n.includes(t));
 };
+// Artículos "Pack..." (combos/bebidas): el encargado de compras no influye en su precio.
+// Se muestran en un cuadro aparte (informativo), pero NO cuentan en el premio.
+const esPack = (desc: string) => /^PACK(?![A-Z])/.test(String(desc || '').trim().toUpperCase());
 
 // Mes 'YYYY-MM' -> etiqueta 'Ago 2026'
 const MES = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
@@ -702,13 +703,16 @@ export default function ComprasInformesView({ branches = [], isReadOnly = false 
     if (serie.length < 2) return null;
     const evalIdx = ahorroMes ? serie.findIndex(s => s.period === ahorroMes) : serie.length - 1;
     const idx = evalIdx < 0 ? serie.length - 1 : evalIdx;
-    const empty = { evalPeriod: serie[idx]?.period ?? null, prevPeriod: null, rows: [], mantenidos: [], totalAhorro: 0, nBajaron: 0, nMantuvieron: 0, nAumentaron: 0, nEvaluados: 0 };
+    const empty = { evalPeriod: serie[idx]?.period ?? null, prevPeriod: null, rows: [], mantenidos: [], bebidas: [], totalAhorro: 0, nBajaron: 0, nMantuvieron: 0, nAumentaron: 0, nEvaluados: 0, bebBajaron: 0, bebMantuvieron: 0, bebAumentaron: 0 };
     if (idx <= 0) return empty;
     const cur = serie[idx];
     const prev = serie[idx - 1];
     const rows: Array<{ code: string; desc: string; puPrev: number; puCur: number; varPct: number; cantidad: number; ahorro: number }> = [];
     const mantenidos: Array<{ code: string; desc: string; puPrev: number; puCur: number; varPct: number; cantidad: number }> = [];
+    // Bebidas/packs: informativo (clase = bajo | mantuvo | subio), NO cuentan en el premio.
+    const bebidas: Array<{ code: string; desc: string; puPrev: number; puCur: number; varPct: number; cantidad: number; clase: 'bajo' | 'mantuvo' | 'subio' }> = [];
     let nBajaron = 0, nMantuvieron = 0, nAumentaron = 0, nEvaluados = 0;
+    let bebBajaron = 0, bebMantuvieron = 0, bebAumentaron = 0;
     Object.keys(cur.byCode).forEach(code => {
       const desc = serieDesc[code] || code;
       // Excluir conceptos que no son insumos (gastos descartables, otros gastos, fletes)
@@ -721,8 +725,15 @@ export default function ComprasInformesView({ branches = [], isReadOnly = false 
       const puCur = c.total / c.cantidad;
       const puPrev = p.total / p.cantidad;
       if (puPrev <= 0) return;
-      nEvaluados++;
       const varPct = ((puCur - puPrev) / puPrev) * 100;
+      // Packs/bebidas: a un cuadro aparte, sin contar en el premio ni en los contadores principales.
+      if (esPack(desc)) {
+        const clase: 'bajo' | 'mantuvo' | 'subio' = varPct <= -1 ? 'bajo' : varPct < 1 ? 'mantuvo' : 'subio';
+        if (clase === 'bajo') bebBajaron++; else if (clase === 'mantuvo') bebMantuvieron++; else bebAumentaron++;
+        bebidas.push({ code, desc, puPrev, puCur, varPct, cantidad: c.cantidad, clase });
+        return;
+      }
+      nEvaluados++;
       if (varPct <= -1) {
         nBajaron++;
         rows.push({ code, desc: serieDesc[code] || code, puPrev, puCur, varPct, cantidad: c.cantidad, ahorro: (puPrev - puCur) * c.cantidad });
@@ -735,7 +746,8 @@ export default function ComprasInformesView({ branches = [], isReadOnly = false 
     });
     rows.sort((a, b) => b.ahorro - a.ahorro);
     mantenidos.sort((a, b) => a.desc.localeCompare(b.desc));
-    return { evalPeriod: cur.period, prevPeriod: prev.period, rows, mantenidos, totalAhorro: rows.reduce((s, r) => s + r.ahorro, 0), nBajaron, nMantuvieron, nAumentaron, nEvaluados };
+    bebidas.sort((a, b) => a.desc.localeCompare(b.desc));
+    return { evalPeriod: cur.period, prevPeriod: prev.period, rows, mantenidos, bebidas, totalAhorro: rows.reduce((s, r) => s + r.ahorro, 0), nBajaron, nMantuvieron, nAumentaron, nEvaluados, bebBajaron, bebMantuvieron, bebAumentaron };
   }, [serie, serieDesc, ahorroMes]);
 
   // ── VISTA ANUAL POR INSUMO ──────────────────────────────────────────────────
@@ -1119,7 +1131,67 @@ export default function ComprasInformesView({ branches = [], isReadOnly = false 
                       </div>
                     )}
                     <p className="text-[8px] text-text-dim font-bold uppercase mt-3 opacity-70">
-                      Ahorro por insumo = (precio mes anterior − precio mes evaluado) × cantidad del mes evaluado. "Mantuvo" = la variación quedó entre −1% y +1% (el proveedor no aumentó). El precio es el PPP (total ÷ cantidad). Sólo entran insumos con compras (unidades) en ambos meses. Se excluyen conceptos que no son insumos: gastos descartables, otros gastos, fletes y consumo de personal.
+                      Ahorro por insumo = (precio mes anterior − precio mes evaluado) × cantidad del mes evaluado. "Mantuvo" = la variación quedó entre −1% y +1% (el proveedor no aumentó). El precio es el PPP (total ÷ cantidad). Sólo entran insumos con compras (unidades) en ambos meses. Se excluyen conceptos que no son insumos: gastos descartables, otros gastos, fletes y consumo de personal. Los artículos "Pack…" (bebidas/combos) se muestran aparte y NO cuentan en el premio.
+                    </p>
+                  </div>
+
+                  {/* Cuadro informativo: Bebidas / Packs (no cuentan en el premio) */}
+                  <div className="bg-bg-sidebar border border-border-dim rounded-xl p-5 shadow-sm">
+                    <div className="flex items-center justify-between flex-wrap gap-2 mb-3">
+                      <h4 className="text-[11px] font-black uppercase text-amber-600 tracking-wider flex items-center gap-2">
+                        <Package size={14} /> Bebidas / Packs · solo informativo
+                      </h4>
+                      <span className="text-[9px] font-black uppercase text-text-dim bg-bg-accent border border-border-dim rounded-full px-2.5 py-1">
+                        No cuentan en el premio
+                      </span>
+                    </div>
+                    {d.bebidas.length === 0 ? (
+                      <div className="py-8 text-center text-text-dim text-[11px] font-black uppercase">
+                        No hay artículos "Pack…" con compras en ambos meses.
+                      </div>
+                    ) : (
+                      <>
+                        <div className="flex flex-wrap gap-3 mb-4">
+                          <span className="text-[10px] font-black uppercase text-emerald-600 bg-emerald-500/10 border border-emerald-500/30 rounded-lg px-3 py-1.5">Bajaron: {d.bebBajaron}</span>
+                          <span className="text-[10px] font-black uppercase text-sky-600 bg-sky-500/10 border border-sky-500/30 rounded-lg px-3 py-1.5">Mantuvieron: {d.bebMantuvieron}</span>
+                          <span className="text-[10px] font-black uppercase text-red-600 bg-red-500/10 border border-red-500/30 rounded-lg px-3 py-1.5">Aumentaron: {d.bebAumentaron}</span>
+                        </div>
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left">
+                            <thead>
+                              <tr className="text-[9px] font-black uppercase tracking-wider text-text-dim border-b border-border-dim">
+                                <th className="px-3 py-2">#</th>
+                                <th className="px-3 py-2">Artículo</th>
+                                <th className="px-3 py-2 text-right">Precio {d.prevPeriod ? periodLabel(d.prevPeriod) : 'ant.'}</th>
+                                <th className="px-3 py-2 text-right">Precio {d.evalPeriod ? periodLabel(d.evalPeriod) : 'eval.'}</th>
+                                <th className="px-3 py-2 text-right">Var. %</th>
+                                <th className="px-3 py-2 text-right">Cantidad</th>
+                                <th className="px-3 py-2 text-center">Estado</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-border-dim">
+                              {d.bebidas.map((r, i) => {
+                                const col = r.clase === 'bajo' ? 'text-emerald-600' : r.clase === 'subio' ? 'text-red-600' : 'text-sky-600';
+                                const etq = r.clase === 'bajo' ? 'BAJÓ' : r.clase === 'subio' ? 'AUMENTÓ' : 'MANTUVO';
+                                return (
+                                  <tr key={r.code} className="text-[11px] font-medium hover:bg-bg-accent/30">
+                                    <td className="px-3 py-2 text-text-dim font-mono">{i + 1}</td>
+                                    <td className="px-3 py-2 font-bold uppercase text-text-main">{r.desc}</td>
+                                    <td className="px-3 py-2 text-right font-mono tabular-nums text-text-dim">{fmt2(r.puPrev)}</td>
+                                    <td className="px-3 py-2 text-right font-mono tabular-nums">{fmt2(r.puCur)}</td>
+                                    <td className={cn('px-3 py-2 text-right font-mono tabular-nums', col)}>{r.varPct > 0 ? '+' : ''}{r.varPct.toFixed(1)}%</td>
+                                    <td className="px-3 py-2 text-right font-mono tabular-nums text-text-dim">{r.cantidad.toLocaleString('es-AR', { maximumFractionDigits: 2 })}</td>
+                                    <td className={cn('px-3 py-2 text-center font-black text-[10px] uppercase', col)}>{etq}</td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      </>
+                    )}
+                    <p className="text-[8px] text-text-dim font-bold uppercase mt-3 opacity-70">
+                      Artículos "Pack…" (bebidas/combos). El encargado de compras no influye en su precio, así que se listan solo para tener el dato y no se incluyen en el premio.
                     </p>
                   </div>
                 </div>
