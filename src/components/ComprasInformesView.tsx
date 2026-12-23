@@ -48,7 +48,9 @@ const toNum = (v: any): number => {
 // Conceptos de gasto que NO son insumos: se excluyen de la pantalla de Ahorros.
 const EXCLUIR_AHORRO = ['GASTOS DESCARTABLES', 'OTROS GASTOS', 'FLETES', 'CONSUMO DE PERSONAL'];
 const esConceptoExcluido = (desc: string) => {
-  const n = String(desc || '').toUpperCase();
+  const n = String(desc || '').trim().toUpperCase();
+  // Artículos "Pack..." (combos/packs): el encargado de compras no influye en su precio.
+  if (/^PACK(?![A-Z])/.test(n)) return true;
   return EXCLUIR_AHORRO.some(t => n.includes(t));
 };
 
