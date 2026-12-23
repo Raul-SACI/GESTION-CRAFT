@@ -270,6 +270,14 @@ export default function MktAtencionTab({ branches, month, isReadOnly = false }: 
     if (dd === 0) return '=';
     return `${dd < 0 ? '-' : '+'}${Math.abs(dd)} ${Math.abs(dd) === 1 ? 'pt' : 'pts'}`;
   };
+  // Variación de PEDIDOS vs la semana anterior, en cantidad. Signo: '+' = más pedidos
+  // (mejor), '-' = menos. El color lo pone didParseCell (verde=+, rojo=-).
+  const deltaPedTexto = (cur: number, prev: number | undefined) => {
+    if (prev === undefined || !(cur > 0)) return '—';
+    const dd = cur - prev;
+    if (dd === 0) return '=';
+    return `${dd < 0 ? '-' : '+'}${Math.abs(dd)}`;
+  };
 
   // Dibuja en el documento la página (encabezado + tabla) de UNA fuente, con el estilo CRAFT.
   const renderFuentePdf = (doc: jsPDF, f: Fuente) => {
@@ -294,30 +302,34 @@ export default function MktAtencionTab({ branches, month, isReadOnly = false }: 
       .map(b => ({ b, r: get(f.id, b.id) }))
       .filter(({ r }) => (r.pedidos || 0) > 0 || (r.cantidad || 0) > 0 || (r.comentarios || '').trim() !== '');
 
-    // Columnas: Sucursal · [Cant pedidos] · Reseñas · 5-3 · 2-1 · % NEG · Vs sem. ant. · Comentarios
+    // Columnas: Sucursal · [Cant pedidos · Ped vs ant] · Reseñas · 5-3 · 2-1 · % NEG · Vs sem. ant. · Comentarios
     const head = conPed
-      ? [['', 'CANT DE\nPEDIDOS', 'RESEÑAS\n(TOTAL)', '5-3', '2-1', '% NEG', 'VS SEM.\nANT.', 'COMENTARIOS NEGATIVOS']]
-      : [['', 'RESEÑAS\n(TOTAL)', '5-3', '2-1', '% NEG', 'VS SEM.\nANT.', 'COMENTARIOS NEGATIVOS']];
+      ? [['', 'CANT DE\nPEDIDOS', 'PEDIDOS\nVS ANT.', 'RESEÑAS\n(TOTAL)', '5-3', '2-1', '% NEG', '% NEG\nVS ANT.', 'COMENTARIOS NEGATIVOS']]
+      : [['', 'RESEÑAS\n(TOTAL)', '5-3', '2-1', '% NEG', '% NEG\nVS ANT.', 'COMENTARIOS NEGATIVOS']];
     const body = filas.map(({ b, r }) => {
       const base = conPed ? (r.pedidos || 0) : r.cantidad;
       const cur = base > 0 ? (r.bajas / base) * 100 : null;
       const pctNeg = cur !== null ? `${Math.round(cur)}%` : '—';
       const vs = deltaTexto(cur, prevNeg[key(f.id, b.id)]);
+      const vsPed = deltaPedTexto(r.pedidos || 0, prevPed[key(f.id, b.id)]);
       const name = b.name.replace(/^craft\s+/i, '').toUpperCase();
       return conPed
-        ? [name, String(r.pedidos || 0), String(r.cantidad || 0), String(r.altas || 0), String(r.bajas || 0), pctNeg, vs, r.comentarios || '']
+        ? [name, String(r.pedidos || 0), vsPed, String(r.cantidad || 0), String(r.altas || 0), String(r.bajas || 0), pctNeg, vs, r.comentarios || '']
         : [name, String(r.cantidad || 0), String(r.altas || 0), String(r.bajas || 0), pctNeg, vs, r.comentarios || ''];
     });
-    const vsIdx = conPed ? 6 : 5;
+    // Índices de las columnas de variación (para colorear según signo).
+    const pedVsIdx = conPed ? 2 : -1;   // pedidos: + = verde (más), - = rojo (menos)
+    const negVsIdx = conPed ? 7 : 5;    // % neg: - = verde (mejoró), + = rojo (empeoró)
     const columnStyles: any = conPed ? {
-      0: { fillColor: RED, textColor: [255, 255, 255], fontStyle: 'bold', halign: 'center', cellWidth: 28, fontSize: 9 },
-      1: { halign: 'center', cellWidth: 23, fontSize: 14, fontStyle: 'bold', textColor: [70, 70, 70] },
-      2: { halign: 'center', cellWidth: 22, fontSize: 13, fontStyle: 'bold', textColor: [70, 70, 70] },
-      3: { halign: 'center', cellWidth: 13, fontSize: 13, fontStyle: 'bold', textColor: [70, 70, 70] },
-      4: { halign: 'center', cellWidth: 13, fontSize: 13, fontStyle: 'bold', textColor: [70, 70, 70] },
-      5: { halign: 'center', cellWidth: 15, fontSize: 11, fontStyle: 'bold', textColor: RED },
-      6: { halign: 'center', cellWidth: 17, fontSize: 9, fontStyle: 'bold' },
-      7: { halign: 'left', fontSize: 7.5, textColor: [95, 65, 65] },
+      0: { fillColor: RED, textColor: [255, 255, 255], fontStyle: 'bold', halign: 'center', cellWidth: 26, fontSize: 9 },
+      1: { halign: 'center', cellWidth: 20, fontSize: 13, fontStyle: 'bold', textColor: [70, 70, 70] },
+      2: { halign: 'center', cellWidth: 15, fontSize: 9, fontStyle: 'bold' },
+      3: { halign: 'center', cellWidth: 19, fontSize: 12, fontStyle: 'bold', textColor: [70, 70, 70] },
+      4: { halign: 'center', cellWidth: 12, fontSize: 12, fontStyle: 'bold', textColor: [70, 70, 70] },
+      5: { halign: 'center', cellWidth: 12, fontSize: 12, fontStyle: 'bold', textColor: [70, 70, 70] },
+      6: { halign: 'center', cellWidth: 14, fontSize: 11, fontStyle: 'bold', textColor: RED },
+      7: { halign: 'center', cellWidth: 15, fontSize: 9, fontStyle: 'bold' },
+      8: { halign: 'left', fontSize: 7.5, textColor: [95, 65, 65] },
     } : {
       0: { fillColor: RED, textColor: [255, 255, 255], fontStyle: 'bold', halign: 'center', cellWidth: 30, fontSize: 9 },
       1: { halign: 'center', cellWidth: 24, fontSize: 13, fontStyle: 'bold', textColor: [70, 70, 70] },
@@ -334,11 +346,16 @@ export default function MktAtencionTab({ branches, month, isReadOnly = false }: 
       headStyles: { fillColor: RED, textColor: [255, 255, 255], fontStyle: 'bold', fontSize: 9, halign: 'center', valign: 'middle' },
       columnStyles,
       margin: { left: 14, right: 14 },
-      // Color de la columna "Vs sem. ant.": verde si mejoró (-), rojo si empeoró (+), gris si = o sin dato.
+      // Color de las columnas de variación según el signo.
       didParseCell: (data: any) => {
-        if (data.section === 'body' && data.column.index === vsIdx) {
-          const t = String(data.cell.raw || '');
+        if (data.section !== 'body') return;
+        const t = String(data.cell.raw || '');
+        if (data.column.index === negVsIdx) {
+          // % neg: verde si bajó (-), rojo si subió (+), gris si = o sin dato.
           data.cell.styles.textColor = t.startsWith('-') ? [16, 150, 80] : t.startsWith('+') ? [220, 30, 40] : [150, 150, 150];
+        } else if (pedVsIdx >= 0 && data.column.index === pedVsIdx) {
+          // pedidos: verde si subió (+), rojo si bajó (-), gris si = o sin dato.
+          data.cell.styles.textColor = t.startsWith('+') ? [16, 150, 80] : t.startsWith('-') ? [220, 30, 40] : [150, 150, 150];
         }
       },
     });
@@ -347,7 +364,8 @@ export default function MktAtencionTab({ branches, month, isReadOnly = false }: 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7);
     doc.setTextColor(130, 130, 130);
-    doc.text('% NEG = reseñas negativas (2-1 estrellas) / ' + (conPed ? 'total de pedidos' : 'total de reseñas') + '.   VS SEM. ANT. = cambio en puntos vs la semana anterior (verde = mejoró, rojo = empeoró).', 14, finalY + 6);
+    doc.text('% NEG = reseñas negativas (2-1 estrellas) / ' + (conPed ? 'total de pedidos' : 'total de reseñas') + '.   % NEG VS ANT. = cambio en puntos vs la semana anterior (verde = mejoró, rojo = empeoró).', 14, finalY + 6);
+    if (conPed) doc.text('PEDIDOS VS ANT. = cambio en la cantidad de pedidos vs la semana anterior (verde = más pedidos, rojo = menos).', 14, finalY + 10);
   };
 
   // Exporta UNA fuente a PDF.
