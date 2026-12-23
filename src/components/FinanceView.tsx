@@ -9,6 +9,10 @@ import PaymentCalendar from './PaymentCalendar';
 import * as XLSX from 'xlsx';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
+import * as pdfjsLib from 'pdfjs-dist';
+// @ts-ignore - worker servido por Vite
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 import { 
   DollarSign, 
   Wallet, 
@@ -456,6 +460,63 @@ export default function FinanceView({
   
   // Custom batch loader state for generated installments
   const [tempCuotas, setTempCuotas] = useState<Array<{ installmentNumber: string; dueDate: string; amount: number }>>([]);
+
+  // Carga rápida de un plan de ARCA ("Mis Facilidades"): lee el PDF y genera las cuotas.
+  const arcaFileRef = useRef<HTMLInputElement>(null);
+  const [arcaBusy, setArcaBusy] = useState(false);
+  const parseMontoAR = (s: string) => Number(String(s).replace(/\./g, '').replace(',', '.')) || 0;
+  const dmyToISO = (s: string) => { const [d, m, y] = s.split('/'); return `${y}-${m}-${d}`; };
+  const handleArcaPdf = async (file?: File | null) => {
+    if (!file) return;
+    setArcaBusy(true);
+    try {
+      const buf = await file.arrayBuffer();
+      const pdf = await pdfjsLib.getDocument({ data: buf }).promise;
+      let text = '';
+      for (let p = 1; p <= pdf.numPages; p++) { const page = await pdf.getPage(p); const content = await page.getTextContent(); text += ' ' + content.items.map((it: any) => it.str).join(' '); }
+      const T = text.replace(/\s+/g, ' ');
+      const planM = T.match(/N[úu]mero de Plan:\s*([A-Za-z0-9\-]+)/i);
+      const planNumber = planM ? planM[1].toUpperCase() : '';
+      // Cada cuota (primer vencimiento) aparece como: "<interés> - <total> <dd/mm/aaaa>"
+      // (el "-" es el interés resarcitorio en blanco del 1° vencimiento).
+      const matches = [...T.matchAll(/-\s+([\d.]+,\d{2})\s+(\d{2}\/\d{2}\/\d{4})/g)];
+      if (matches.length === 0) { alert('No pude leer las cuotas. Asegurate de subir el PDF del detalle del plan de "Mis Facilidades" (ARCA).'); return; }
+      const cuotas = matches.map((m, i) => ({ n: i + 1, amount: parseMontoAR(m[1]), dueISO: dmyToISO(m[2]) }));
+      const count = cuotas.length;
+      const totalPlan = cuotas.reduce((s, c) => s + c.amount, 0);
+      // Asegurar entidad ARCA
+      let entity = 'ARCA';
+      const existe = taxEntities.find(e => e.value.toLowerCase() === 'arca');
+      if (existe) entity = existe.value;
+      else saveTaxEntities([...taxEntities, { value: 'ARCA', label: 'ARCA' }]);
+      setSelectedEntity(entity);
+      const taxType = selectedTaxType || (taxTypes[0]?.value || 'PLAN DE FACILIDADES');
+      // Completar los campos del formulario (por si quieren regenerar a mano)
+      const setVal = (id: string, v: string) => { const el = document.getElementById(id) as HTMLInputElement | null; if (el) el.value = v; };
+      setVal('t-plannumber', planNumber);
+      setVal('t-total', String(Math.round(totalPlan)));
+      setVal('t-installments', String(count));
+      setVal('t-instamount', String(cuotas[0]?.amount ?? 0));
+      setVal('t-firstdue', cuotas[0]?.dueISO ?? '');
+      // Generar las cuotas con los montos y fechas REALES del PDF.
+      setTempCuotas(cuotas.map(c => ({
+        id: `temp_tax_arca_${Date.now()}_${c.n}`,
+        entity, taxType,
+        description: `Plan de Facilidades ARCA${planNumber ? ' ' + planNumber : ''}`,
+        totalAmount: totalPlan,
+        paymentPlanNumber: planNumber || 'PLAN ARCA',
+        installmentNumber: `${c.n} de ${count}`,
+        amount: c.amount,
+        dueDate: c.dueISO,
+        status: 'pending',
+        category: (mode === 'legal' ? 'legal' : 'tax'),
+      })) as any);
+    } catch (e: any) {
+      alert('No se pudo leer el PDF: ' + (e?.message || e));
+    } finally {
+      setArcaBusy(false);
+    }
+  };
 
   // Edición de un préstamo completo (regenera su cronograma de cuotas).
   const [showEditLoan, setShowEditLoan] = useState(false);
@@ -4889,6 +4950,24 @@ export default function FinanceView({
               </div>
 
               <div className="p-8 overflow-y-auto space-y-6 custom-scrollbar text-[11px]">
+                {/* Carga rápida desde PDF de ARCA ("Mis Facilidades") */}
+                <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/5 p-4 flex flex-col sm:flex-row sm:items-center gap-3">
+                  <div className="flex-1">
+                    <p className="text-[10px] font-black uppercase tracking-widest text-emerald-500 flex items-center gap-2">
+                      <Upload size={13} /> Carga rápida · plan de ARCA
+                    </p>
+                    <p className="text-[9px] text-text-dim font-bold uppercase mt-1 leading-relaxed">
+                      Subí el PDF de "Mis Facilidades" (detalle del plan) y se completan la entidad, el N° de plan y todas las cuotas con sus montos y vencimientos. Después revisá y confirmá abajo.
+                    </p>
+                  </div>
+                  <input ref={arcaFileRef} type="file" accept=".pdf" className="hidden"
+                    onChange={e => { handleArcaPdf(e.target.files?.[0]); e.currentTarget.value = ''; }} />
+                  <button type="button" disabled={arcaBusy} onClick={() => arcaFileRef.current?.click()}
+                    className="shrink-0 bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 text-black font-black px-5 py-2.5 rounded-lg text-[10px] uppercase tracking-widest transition-all flex items-center gap-2">
+                    <Upload size={14} /> {arcaBusy ? 'Leyendo PDF…' : 'Subir PDF de ARCA'}
+                  </button>
+                </div>
+
                 {/* Form fields */}
                 <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
                   <div className="space-y-1">
