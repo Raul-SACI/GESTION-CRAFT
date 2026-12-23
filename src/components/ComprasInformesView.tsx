@@ -703,12 +703,14 @@ export default function ComprasInformesView({ branches = [], isReadOnly = false 
     if (serie.length < 2) return null;
     const evalIdx = ahorroMes ? serie.findIndex(s => s.period === ahorroMes) : serie.length - 1;
     const idx = evalIdx < 0 ? serie.length - 1 : evalIdx;
-    const empty = { evalPeriod: serie[idx]?.period ?? null, prevPeriod: null, rows: [], mantenidos: [], bebidas: [], totalAhorro: 0, nBajaron: 0, nMantuvieron: 0, nAumentaron: 0, nEvaluados: 0, bebBajaron: 0, bebMantuvieron: 0, bebAumentaron: 0 };
+    const empty = { evalPeriod: serie[idx]?.period ?? null, prevPeriod: null, rows: [], mantenidos: [], aumentos: [], bebidas: [], totalAhorro: 0, totalAumento: 0, nBajaron: 0, nMantuvieron: 0, nAumentaron: 0, nEvaluados: 0, bebBajaron: 0, bebMantuvieron: 0, bebAumentaron: 0 };
     if (idx <= 0) return empty;
     const cur = serie[idx];
     const prev = serie[idx - 1];
     const rows: Array<{ code: string; desc: string; puPrev: number; puCur: number; varPct: number; cantidad: number; ahorro: number }> = [];
     const mantenidos: Array<{ code: string; desc: string; puPrev: number; puCur: number; varPct: number; cantidad: number }> = [];
+    // Insumos que aumentaron (var ≥ +1%): sobrecosto = (precio actual − anterior) × cantidad.
+    const aumentos: Array<{ code: string; desc: string; puPrev: number; puCur: number; varPct: number; cantidad: number; sobrecosto: number }> = [];
     // Bebidas/packs: informativo (clase = bajo | mantuvo | subio), NO cuentan en el premio.
     const bebidas: Array<{ code: string; desc: string; puPrev: number; puCur: number; varPct: number; cantidad: number; clase: 'bajo' | 'mantuvo' | 'subio' }> = [];
     let nBajaron = 0, nMantuvieron = 0, nAumentaron = 0, nEvaluados = 0;
@@ -742,12 +744,14 @@ export default function ComprasInformesView({ branches = [], isReadOnly = false 
         mantenidos.push({ code, desc: serieDesc[code] || code, puPrev, puCur, varPct, cantidad: c.cantidad });
       } else {
         nAumentaron++;
+        aumentos.push({ code, desc: serieDesc[code] || code, puPrev, puCur, varPct, cantidad: c.cantidad, sobrecosto: (puCur - puPrev) * c.cantidad });
       }
     });
     rows.sort((a, b) => b.ahorro - a.ahorro);
     mantenidos.sort((a, b) => a.desc.localeCompare(b.desc));
+    aumentos.sort((a, b) => b.sobrecosto - a.sobrecosto);
     bebidas.sort((a, b) => a.desc.localeCompare(b.desc));
-    return { evalPeriod: cur.period, prevPeriod: prev.period, rows, mantenidos, bebidas, totalAhorro: rows.reduce((s, r) => s + r.ahorro, 0), nBajaron, nMantuvieron, nAumentaron, nEvaluados, bebBajaron, bebMantuvieron, bebAumentaron };
+    return { evalPeriod: cur.period, prevPeriod: prev.period, rows, mantenidos, aumentos, bebidas, totalAhorro: rows.reduce((s, r) => s + r.ahorro, 0), totalAumento: aumentos.reduce((s, r) => s + r.sobrecosto, 0), nBajaron, nMantuvieron, nAumentaron, nEvaluados, bebBajaron, bebMantuvieron, bebAumentaron };
   }, [serie, serieDesc, ahorroMes]);
 
   // ── VISTA ANUAL POR INSUMO ──────────────────────────────────────────────────
@@ -1132,6 +1136,75 @@ export default function ComprasInformesView({ branches = [], isReadOnly = false 
                     )}
                     <p className="text-[8px] text-text-dim font-bold uppercase mt-3 opacity-70">
                       Ahorro por insumo = (precio mes anterior − precio mes evaluado) × cantidad del mes evaluado. "Mantuvo" = la variación quedó entre −1% y +1% (el proveedor no aumentó). El precio es el PPP (total ÷ cantidad). Sólo entran insumos con compras (unidades) en ambos meses. Se excluyen conceptos que no son insumos: gastos descartables, otros gastos, fletes y consumo de personal. Los artículos "Pack…" (bebidas/combos) se muestran aparte y NO cuentan en el premio.
+                    </p>
+                  </div>
+
+                  {/* Tabla de insumos que aumentaron de precio (sobrecosto del mes) */}
+                  <div className="bg-bg-sidebar border border-border-dim rounded-xl p-5 shadow-sm">
+                    <h4 className="text-[11px] font-black uppercase text-red-600 tracking-wider mb-3">Insumos que aumentaron de precio</h4>
+                    {d.aumentos.length === 0 ? (
+                      <div className="py-8 text-center text-text-dim text-[11px] font-black uppercase">
+                        Ningún insumo aumentó de precio este mes respecto al anterior.
+                      </div>
+                    ) : (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left">
+                          <thead>
+                            <tr className="text-[9px] font-black uppercase tracking-wider text-text-dim border-b border-border-dim">
+                              <th className="px-3 py-2">#</th>
+                              <th className="px-3 py-2">Artículo</th>
+                              <th className="px-3 py-2 text-right">Precio {d.prevPeriod ? periodLabel(d.prevPeriod) : 'ant.'}</th>
+                              <th className="px-3 py-2 text-right">Precio {d.evalPeriod ? periodLabel(d.evalPeriod) : 'eval.'}</th>
+                              <th className="px-3 py-2 text-right">Var. %</th>
+                              <th className="px-3 py-2 text-right">Cantidad</th>
+                              <th className="px-3 py-2 text-right">Sobrecosto $</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-border-dim">
+                            {d.aumentos.map((r, i) => (
+                              <tr key={r.code} className="text-[11px] font-medium hover:bg-bg-accent/30">
+                                <td className="px-3 py-2 text-text-dim font-mono">{i + 1}</td>
+                                <td className="px-3 py-2 font-bold uppercase text-text-main">{r.desc}</td>
+                                <td className="px-3 py-2 text-right font-mono tabular-nums text-text-dim">{fmt2(r.puPrev)}</td>
+                                <td className="px-3 py-2 text-right font-mono tabular-nums">{fmt2(r.puCur)}</td>
+                                <td className="px-3 py-2 text-right font-mono tabular-nums text-red-600">+{r.varPct.toFixed(1)}%</td>
+                                <td className="px-3 py-2 text-right font-mono tabular-nums text-text-dim">{r.cantidad.toLocaleString('es-AR', { maximumFractionDigits: 2 })}</td>
+                                <td className="px-3 py-2 text-right font-mono tabular-nums font-black text-red-600">{fmt(r.sobrecosto)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                          <tfoot>
+                            <tr className="bg-red-500/10 border-t-2 border-red-500/40 text-[12px]">
+                              <td className="px-3 py-2.5 font-black uppercase text-red-600" colSpan={6}>Aumento de costo del mes</td>
+                              <td className="px-3 py-2.5 text-right font-mono tabular-nums font-black text-red-600">{fmt(d.totalAumento)}</td>
+                            </tr>
+                          </tfoot>
+                        </table>
+                      </div>
+                    )}
+                    {/* Balance neto: ahorro − aumento */}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-4">
+                      <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-xl p-3 text-center">
+                        <p className="text-[9px] font-black uppercase tracking-widest text-emerald-600">Ahorro del mes</p>
+                        <p className="text-lg font-black text-emerald-600 mt-1 font-mono tabular-nums">{fmt(d.totalAhorro)}</p>
+                      </div>
+                      <div className="bg-red-500/10 border border-red-500/30 rounded-xl p-3 text-center">
+                        <p className="text-[9px] font-black uppercase tracking-widest text-red-600">Aumento de costo del mes</p>
+                        <p className="text-lg font-black text-red-600 mt-1 font-mono tabular-nums">{fmt(d.totalAumento)}</p>
+                      </div>
+                      {(() => {
+                        const neto = d.totalAhorro - d.totalAumento;
+                        const pos = neto >= 0;
+                        return (
+                          <div className={cn('rounded-xl p-3 text-center border', pos ? 'bg-emerald-500/10 border-emerald-500/30' : 'bg-red-500/10 border-red-500/30')}>
+                            <p className={cn('text-[9px] font-black uppercase tracking-widest', pos ? 'text-emerald-600' : 'text-red-600')}>Balance neto (ahorro − aumento)</p>
+                            <p className={cn('text-lg font-black mt-1 font-mono tabular-nums', pos ? 'text-emerald-600' : 'text-red-600')}>{pos ? '' : '−'}{fmt(Math.abs(neto))}</p>
+                          </div>
+                        );
+                      })()}
+                    </div>
+                    <p className="text-[8px] text-text-dim font-bold uppercase mt-3 opacity-70">
+                      Sobrecosto por insumo = (precio mes evaluado − precio mes anterior) × cantidad del mes evaluado. Mismas reglas que el ahorro (PPP, compras en ambos meses, sin conceptos no-insumo ni packs). El balance neto compara el ahorro logrado contra el sobrecosto por aumentos; es informativo y no afecta el variable a pagar.
                     </p>
                   </div>
 
