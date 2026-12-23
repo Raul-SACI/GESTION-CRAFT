@@ -61,6 +61,8 @@ export default function MktAtencionTab({ branches, month, isReadOnly = false }: 
   const key = (f: string, b: string) => `${f}|${b}`;
   // % negativo de la semana ANTERIOR por `${fuente}|${branchId}`, para comparar la evolución.
   const [prevNeg, setPrevNeg] = useState<Record<string, number>>({});
+  // Pedidos de la semana ANTERIOR por `${fuente}|${branchId}`, para comparar la variación.
+  const [prevPed, setPrevPed] = useState<Record<string, number>>({});
   // Filas que existen en la base para la semana actual. Al guardar, una fila que se
   // vació hay que BORRARLA (si no, el upsert la omite y reaparece al recargar).
   const loadedKeysRef = useRef<Set<string>>(new Set());
@@ -68,9 +70,10 @@ export default function MktAtencionTab({ branches, month, isReadOnly = false }: 
   // % negativo (2-1★) de una semana puntual, por fuente|sucursal. Para Pedidos Ya el
   // denominador es "pedidos" (autocompletado desde py_comercial_periodo si aplica); para
   // el resto, el total de reseñas. Se usa para comparar contra la semana anterior.
-  const fetchWeekNegPct = async (w: number): Promise<Record<string, number>> => {
+  const fetchWeekNegPct = async (w: number): Promise<{ neg: Record<string, number>; ped: Record<string, number> }> => {
     const out: Record<string, number> = {};
-    if (w < 1) return out;
+    const outPed: Record<string, number> = {};
+    if (w < 1) return { neg: out, ped: outPed };
     const { data: rows } = await supabase.from('mkt_atencion_cliente').select('*').eq('anio', anio).eq('mes', mes).eq('semana', w);
     const base: Record<string, { bajas: number; cantidad: number; pedidos: number }> = {};
     ((rows as any[]) || []).forEach(r => {
@@ -96,9 +99,10 @@ export default function MktAtencionTab({ branches, month, isReadOnly = false }: 
         const d = base[key(f.id, b.id)]; if (!d) return;
         const denom = f.conPedidos ? d.pedidos : d.cantidad;
         if (denom > 0) out[key(f.id, b.id)] = (d.bajas / denom) * 100;
+        if (f.conPedidos && d.pedidos > 0) outPed[key(f.id, b.id)] = d.pedidos;
       });
     });
-    return out;
+    return { neg: out, ped: outPed };
   };
 
   const cargar = async () => {
@@ -106,7 +110,9 @@ export default function MktAtencionTab({ branches, month, isReadOnly = false }: 
     try {
       const mensual = semana === 0; // pestaña "Mensual" = suma de todas las semanas
       // Comparación con la semana anterior (solo en vista semanal, de la semana 2 en adelante).
-      setPrevNeg(!mensual && semana >= 2 ? await fetchWeekNegPct(semana - 1) : {});
+      const prevWk = (!mensual && semana >= 2) ? await fetchWeekNegPct(semana - 1) : { neg: {}, ped: {} };
+      setPrevNeg(prevWk.neg);
+      setPrevPed(prevWk.ped);
       let q = supabase.from('mkt_atencion_cliente').select('*').eq('anio', anio).eq('mes', mes);
       if (!mensual) q = q.eq('semana', semana);
       const { data: rows } = await q;
@@ -430,10 +436,24 @@ export default function MktAtencionTab({ branches, month, isReadOnly = false }: 
                 const curNeg = baseNeg > 0 ? (r.bajas / baseNeg) * 100 : null;
                 const prev = prevNeg[key(f.id, b.id)];
                 const delta = (!mensual && semana >= 2 && curNeg !== null && prev !== undefined) ? curNeg - prev : null;
+                // Variación de PEDIDOS vs la semana anterior (más pedidos = mejor → ▲ verde)
+                const prevP = prevPed[key(f.id, b.id)];
+                const dPed = (!mensual && semana >= 2 && (r.pedidos || 0) > 0 && prevP !== undefined) ? (r.pedidos || 0) - prevP : null;
+                const dPedPct = (dPed !== null && prevP > 0) ? (dPed / prevP) * 100 : null;
                 return (
                   <tr key={b.id} className="border-t border-border-dim/25">
                     <td className="p-2.5 text-left font-bold text-text-main whitespace-nowrap">{b.name}</td>
-                    {f.conPedidos && <td className="p-2.5 text-center"><input type="number" disabled={!editable} className={numInp} value={r.pedidos || ''} onChange={e => set(f.id, b.id, { pedidos: parseInt(e.target.value) || 0 })} /></td>}
+                    {f.conPedidos && <td className="p-2.5 text-center">
+                      <input type="number" disabled={!editable} className={numInp} value={r.pedidos || ''} onChange={e => set(f.id, b.id, { pedidos: parseInt(e.target.value) || 0 })} />
+                      {dPed !== null && (
+                        <div
+                          title={`Semana ${semana - 1}: ${prevP} pedidos · ${dPed > 0 ? 'subió' : dPed < 0 ? 'bajó' : 'igual'} ${Math.abs(dPed)}${dPedPct !== null ? ` (${dPed > 0 ? '+' : ''}${dPedPct.toFixed(0)}%)` : ''}`}
+                          className={cn('text-[8px] font-black mt-0.5 leading-tight', dPed > 0 ? 'text-emerald-500' : dPed < 0 ? 'text-red-500' : 'text-text-dim')}>
+                          {dPed > 0 ? '▲' : dPed < 0 ? '▼' : '='} {dPed > 0 ? '+' : ''}{dPed}
+                          <span className="block text-[6px] text-text-dim/70 normal-case tracking-normal">vs sem {semana - 1}</span>
+                        </div>
+                      )}
+                    </td>}
                     {f.conEstrellas && <>
                       <td className="p-2.5 text-center"><input type="number" disabled={!editable} className={numInp} value={r.cantidad || ''} onChange={e => set(f.id, b.id, { cantidad: parseInt(e.target.value) || 0 })} /></td>
                       <td className="p-2.5 text-center"><input type="number" disabled={!editable} className={numInp} value={r.altas || ''} onChange={e => set(f.id, b.id, { altas: parseInt(e.target.value) || 0 })} /></td>
@@ -467,7 +487,7 @@ export default function MktAtencionTab({ branches, month, isReadOnly = false }: 
           </table>
           {f.conEstrellas && (
             <p className="px-4 py-2 text-[8px] text-text-dim font-bold uppercase tracking-wide border-t border-border-dim/50 opacity-70">
-              % positivas (5-3★) = reseñas 5-3★ ÷ total de reseñas · % negativas (2-1★) = reseñas 2-1★ ÷ {f.conPedidos ? 'total de pedidos' : 'total de reseñas'} · ▼ verde = mejoró / ▲ rojo = empeoró vs la semana anterior
+              % positivas (5-3★) = reseñas 5-3★ ÷ total de reseñas · % negativas (2-1★) = reseñas 2-1★ ÷ {f.conPedidos ? 'total de pedidos' : 'total de reseñas'} · en %, ▼ verde = mejoró / ▲ rojo = empeoró vs la semana anterior{f.conPedidos ? ' · en Pedidos, ▲ verde = más pedidos / ▼ rojo = menos vs la semana anterior' : ''}
             </p>
           )}
         </div>
