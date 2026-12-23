@@ -1947,11 +1947,11 @@ async function importOpsSummary(sheets: Record<string, any[][]>, names: string[]
   const rows = sheets[names[0]] || [];
   const f = findCols(rows, {
     name: ['nombre del restaurante', 'restaurant', 'nombre', 'local'],
-    no_disp: ['unavailable time', 'tiempo no disponible', 'hora no disponible'],
-    rechazo: ['order rejection', 'rejection rate', 'cancelaciones evitables'],
+    no_disp: ['unavailable time', 'no disponible', 'horario no disponible', 'tiempo no disponible', 'hora no disponible'],
+    rechazo: ['order rejection', 'rejection rate', 'rechazo', 'tasa de rechazo', 'cancelaciones evitables'],
     espera: ['espera evitable', 'waiting', 'espera'],
     prep: ['preparación promedio', 'preparacion promedio', 'preparaci'],
-    reclamos: ['customer complaints', 'complaints', 'pedidos con reclamos'],
+    reclamos: ['customer complaints', 'complaints', 'quejas de clientes', 'pedidos con quejas', 'quejas', 'pedidos con reclamos'],
     listos: ['marcados como listos', 'marked as ready', 'marcados'],
   });
   if (!f) throw new Error('no reconocí las columnas del resumen de operaciones.');
