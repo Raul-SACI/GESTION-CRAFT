@@ -107,23 +107,47 @@ const flujoDeSeccion = (titulo: string): Flujo => {
     if (/no\s*operativ|extraordinari|financ|no\s*corriente/.test(t)) return 'no-in';
     return 'op-in';
   }
+  // Gastos bancarios / tarjetas son OPERATIVOS aunque el título mencione "préstamos".
+  if (t.includes('banc') || t.includes('tarjeta')) return 'op-eg';
   if (t.includes('inversion') || t.includes('inversión') || t.includes('remodelaci')) return 'inv';
   if (t.includes('financiaci') || t.includes('prestamo') || t.includes('préstamo') || t.includes('dividendo')) return 'fin';
   return 'op-eg';
 };
+// Clasificación a nivel de RUBRO: parte del flujo de la sección y lo ajusta por el nombre
+// del rubro, para separar bien las secciones mixtas (p.ej. la vieja "Inversiones y Cuotas
+// Préstamo", donde compra de equipamiento/máquinas es operativo pero el pago de préstamos,
+// obras, otras inversiones y dividendos no lo son).
+const flujoDeRubro = (seccionTitulo: string, rubroNombre: string): Flujo => {
+  const base = flujoDeSeccion(seccionTitulo);
+  // Saldo y los ingresos se clasifican por sección (no se desglosan por rubro acá).
+  if (base === 'saldo' || base === 'op-in' || base === 'no-in') return base;
+  const r = (rubroNombre || '').toLowerCase();
+  // Rubros NO operativos aunque la sección sea operativa.
+  if (/pago\s+de\s+pr[eé]stamo|cuota.*pr[eé]stamo|pr[eé]stamo.*cuota/.test(r)) return 'fin';
+  if (/dividendo/.test(r)) return 'fin';
+  if (/obra|remodelaci|apertura/.test(r)) return 'inv';
+  if (/otras?\s+inversion|inversion.*socio|aporte.*socio/.test(r)) return 'inv';
+  if (/moneda\s+extranjera/.test(r)) return 'inv';
+  // Rubros operativos aunque la sección sea de inversión (compra de equipamiento/máquinas).
+  if (/compra.*(m[aá]quina|mueble|equipamiento|equipo|utensilio|herramienta)/.test(r)) return 'op-eg';
+  return base;
+};
 const esFlujoIngreso = (f: Flujo) => f === 'op-in' || f === 'no-in';
 const esFlujoNoOperativo = (f: Flujo) => f === 'no-in' || f === 'inv' || f === 'fin';
-// Suma operativo / no operativo de un mes (neto cada uno). netoTotal = operativo + noOperativo.
+// Suma operativo / no operativo de un mes (neto cada uno), clasificando cada RUBRO.
+// netoTotal = operativo + noOperativo.
 function flujosDeMes(md: MonthData | null | undefined) {
   let ingOp = 0, egrOp = 0, ingNoOp = 0, egrNoOp = 0;
   (md?.secciones || []).forEach(s => {
-    const f = flujoDeSeccion(s.titulo);
-    if (f === 'saldo') return;
-    const tot = s.rubros.reduce((a, r) => a + (r.total || 0), 0);
-    if (f === 'op-in') ingOp += tot;
-    else if (f === 'op-eg') egrOp += Math.abs(tot);
-    else if (f === 'no-in') ingNoOp += tot;
-    else egrNoOp += Math.abs(tot); // inv + fin
+    if (flujoDeSeccion(s.titulo) === 'saldo') return;
+    s.rubros.forEach(r => {
+      const f = flujoDeRubro(s.titulo, r.nombre);
+      const v = r.total || 0;
+      if (f === 'op-in') ingOp += v;
+      else if (f === 'op-eg') egrOp += Math.abs(v);
+      else if (f === 'no-in') ingNoOp += v;
+      else egrNoOp += Math.abs(v); // inv + fin
+    });
   });
   const operativo = ingOp - egrOp;
   const noOperativo = ingNoOp - egrNoOp;
@@ -587,10 +611,6 @@ export default function MonthlyCashFlowView({ isReadOnly }: { isReadOnly?: boole
     const pr = ps.rubros.find(r => nrm(r.nombre) === nrm(nombre));
     return pr ? pr.total : null;
   };
-  const prevSecTotal = (titulo: string): number | null => {
-    const ps = prevSecByTitulo[nrm(titulo)];
-    return ps ? ps.total : null;
-  };
   // Badge de variación: verde si es favorable (ingreso sube / egreso baja), rojo si no.
   const VarPct = ({ cur, prev, esIngreso }: { cur: number; prev: number | null; esIngreso: boolean }) => {
     if (prev == null || prev === 0) {
@@ -724,30 +744,44 @@ export default function MonthlyCashFlowView({ isReadOnly }: { isReadOnly?: boole
             </div>
           ))}
 
-          {/* Secciones agrupadas en OPERATIVO vs NO OPERATIVO (excluye saldo inicial) */}
+          {/* Secciones agrupadas en OPERATIVO vs NO OPERATIVO, clasificando cada RUBRO.
+              Una sección mixta (p.ej. la vieja "Inversiones y Cuotas Préstamo") aparece en
+              los dos grupos, cada vez con los rubros que le corresponden y su subtotal. */}
           {(() => {
             const noSaldo = data.secciones.filter(s => !esSaldoInicial(s));
-            const operativas = noSaldo.filter(s => !esFlujoNoOperativo(flujoDeSeccion(s.titulo)));
-            const noOperativas = noSaldo.filter(s => esFlujoNoOperativo(flujoDeSeccion(s.titulo)));
-            const renderSec = (s: Seccion) => {
+            const enGrupo = (titulo: string, nombre: string, group: 'op' | 'no') =>
+              group === 'op' ? !esFlujoNoOperativo(flujoDeRubro(titulo, nombre)) : esFlujoNoOperativo(flujoDeRubro(titulo, nombre));
+            // Subtotal del mismo subconjunto de rubros en el mes anterior (o null).
+            const prevSubtotal = (titulo: string, group: 'op' | 'no'): number | null => {
+              const ps = prevSecByTitulo[nrm(titulo)];
+              if (!ps) return null;
+              return ps.rubros.filter(r => enGrupo(titulo, r.nombre, group)).reduce((a, r) => a + (r.total || 0), 0);
+            };
+            const renderSec = (s: Seccion, group: 'op' | 'no') => {
               const esIngreso = esFlujoIngreso(flujoDeSeccion(s.titulo));
-              const isOpen = openSections[s.titulo] ?? false;
+              const rubros = s.rubros.filter(r => enGrupo(s.titulo, r.nombre, group));
+              if (!rubros.length) return null;
+              const subtotal = rubros.reduce((a, r) => a + (r.total || 0), 0);
+              const parcial = rubros.length < s.rubros.length; // sección repartida entre grupos
+              const key = `${group}:${s.titulo}`;
+              const isOpen = openSections[key] ?? false;
               return (
-                <div key={s.titulo} className="bg-bg-sidebar border border-border-dim rounded-xl overflow-hidden">
-                  <button onClick={() => toggleSection(s.titulo)} className="w-full px-5 py-3 border-b border-border-dim flex items-center justify-between hover:bg-bg-accent/20 transition-all">
+                <div key={key} className="bg-bg-sidebar border border-border-dim rounded-xl overflow-hidden">
+                  <button onClick={() => toggleSection(key)} className="w-full px-5 py-3 border-b border-border-dim flex items-center justify-between hover:bg-bg-accent/20 transition-all">
                     <div className="flex items-center gap-2">
                       {isOpen ? <ChevronDown size={15} className="text-text-dim" /> : <ChevronRight size={15} className="text-text-dim" />}
                       <h3 className="text-[11px] font-black uppercase text-text-main tracking-widest">{s.titulo}</h3>
-                      <span className="text-[8px] font-bold text-text-dim uppercase">({s.rubros.length})</span>
+                      <span className="text-[8px] font-bold text-text-dim uppercase">({rubros.length})</span>
+                      {parcial && <span className="text-[7px] font-black uppercase tracking-wider text-amber-500 bg-amber-500/10 rounded px-1.5 py-0.5">parte</span>}
                     </div>
                     <div className="flex items-center gap-3">
-                      <VarPct cur={s.total} prev={prevSecTotal(s.titulo)} esIngreso={esIngreso} />
-                      <span className={cn("text-[13px] font-mono font-black", esIngreso ? "text-emerald-500" : "text-red-500")}>{fmt(s.total)}</span>
+                      <VarPct cur={subtotal} prev={prevSubtotal(s.titulo, group)} esIngreso={esIngreso} />
+                      <span className={cn("text-[13px] font-mono font-black", esIngreso ? "text-emerald-500" : "text-red-500")}>{fmt(subtotal)}</span>
                     </div>
                   </button>
                   {isOpen && (
                     <div className="divide-y divide-border-dim/30">
-                      {s.rubros.map(r => (
+                      {rubros.map(r => (
                         <div key={r.nombre} className="px-5 py-2 flex items-center justify-between hover:bg-bg-accent/10">
                           <span className="text-[10px] font-bold text-text-dim uppercase">{r.nombre}</span>
                           <div className="flex items-center gap-3">
@@ -761,6 +795,8 @@ export default function MonthlyCashFlowView({ isReadOnly }: { isReadOnly?: boole
                 </div>
               );
             };
+            const vistasOp = noSaldo.map(s => renderSec(s, 'op')).filter(Boolean);
+            const vistasNo = noSaldo.map(s => renderSec(s, 'no')).filter(Boolean);
             const GrupoHeader = ({ titulo, subtitulo, neto, netoPrev }: { titulo: string; subtitulo: string; neto: number; netoPrev: number | null }) => (
               <div className="flex items-center justify-between px-1 pt-2">
                 <div>
@@ -776,11 +812,11 @@ export default function MonthlyCashFlowView({ isReadOnly }: { isReadOnly?: boole
             return (
               <div className="space-y-3">
                 <GrupoHeader titulo="Operativo · del negocio" subtitulo="Ventas menos gastos corrientes = flujo operativo" neto={flujos.operativo} netoPrev={prevData ? prevFlujos.operativo : null} />
-                {operativas.map(renderSec)}
-                {noOperativas.length > 0 && (
+                {vistasOp}
+                {vistasNo.length > 0 && (
                   <div className="pt-2">
                     <GrupoHeader titulo="No Operativo · inversión y financiación" subtitulo="Préstamos, obras, inversiones y dividendos" neto={flujos.noOperativo} netoPrev={prevData ? prevFlujos.noOperativo : null} />
-                    <div className="space-y-3 mt-3">{noOperativas.map(renderSec)}</div>
+                    <div className="space-y-3 mt-3">{vistasNo}</div>
                   </div>
                 )}
               </div>
