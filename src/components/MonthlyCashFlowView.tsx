@@ -17,14 +17,15 @@ import { cn } from '@/src/lib/utils';
 import { supabase } from '../lib/supabase';
 
 // Etiquetas que aparecen en la columna de TOTALES solo en filas de encabezado de sección
-const HEADER_AG = new Set(['ingresos iniciales','ingresos','alquileres','servicios','compras','sueldos','impuestos','g. bancarios','otros g.','inversiones']);
+const HEADER_AG = new Set(['ingresos iniciales','ingresos','ingresos no operativos','alquileres','servicios','compras','sueldos','impuestos','g. bancarios','otros g.','inversiones','inversion','financiacion']);
 
 // Estructura por defecto de la plantilla, cuando todavía no hay ningún mes cargado
 // del cual copiar las cuentas reales. Los títulos importan (definen si la sección es
 // de ingresos, de saldo inicial o de inversiones); la etiqueta solo marca el corte.
 const PLANTILLA_SECCIONES: Array<{ titulo: string; tag: string; rubros: string[] }> = [
   { titulo: 'SALDO INICIAL', tag: 'ingresos iniciales', rubros: ['Caja', 'Banco', 'Mercado Pago'] },
-  { titulo: 'INGRESOS', tag: 'ingresos', rubros: ['Ventas Salón', 'Ventas Delivery', 'Otros Ingresos'] },
+  // ── OPERATIVO (del negocio) ──
+  { titulo: 'INGRESOS OPERATIVOS', tag: 'ingresos', rubros: ['Ventas Salón', 'Ventas Delivery', 'Ventas Tarjetas', 'Pedidos Ya', 'Mercado Pago', 'Otros Ingresos Operativos'] },
   { titulo: 'ALQUILERES', tag: 'alquileres', rubros: ['Alquiler Local'] },
   { titulo: 'SERVICIOS', tag: 'servicios', rubros: ['Luz', 'Gas', 'Agua', 'Internet'] },
   { titulo: 'COMPRAS', tag: 'compras', rubros: ['Mercadería', 'Bebidas', 'Descartables'] },
@@ -32,7 +33,10 @@ const PLANTILLA_SECCIONES: Array<{ titulo: string; tag: string; rubros: string[]
   { titulo: 'IMPUESTOS', tag: 'impuestos', rubros: ['IVA', 'Ingresos Brutos', 'Municipal'] },
   { titulo: 'G. BANCARIOS', tag: 'g. bancarios', rubros: ['Comisiones', 'Mantenimiento de Cuenta'] },
   { titulo: 'OTROS G.', tag: 'otros g.', rubros: ['Varios'] },
-  { titulo: 'INVERSIONES Y CUOTAS PRESTAMO', tag: 'inversiones', rubros: ['Cuota Préstamo'] },
+  // ── NO OPERATIVO (inversión y financiación) ──
+  { titulo: 'INGRESOS NO OPERATIVOS', tag: 'ingresos no operativos', rubros: ['Acreditación de Préstamos', 'Aportes de Socios', 'Otros Ingresos Extraordinarios'] },
+  { titulo: 'INVERSIÓN', tag: 'inversion', rubros: ['Obras de Remodelación', 'Otras Inversiones'] },
+  { titulo: 'FINANCIACIÓN', tag: 'financiacion', rubros: ['Pago de Préstamos / Cuotas', 'Dividendos'] },
 ];
 
 // La etiqueta de la columna TOTALES solo sirve para que el importador detecte que la
@@ -41,14 +45,15 @@ const PLANTILLA_SECCIONES: Array<{ titulo: string; tag: string; rubros: string[]
 const tagParaTitulo = (titulo: string): string => {
   const t = (titulo || '').toLowerCase();
   if (t.includes('saldo inicial')) return 'ingresos iniciales';
-  if (t.startsWith('ingreso')) return 'ingresos';
+  if (t.startsWith('ingreso')) return /no\s*operativ|extraordinari|no\s*corriente/.test(t) ? 'ingresos no operativos' : 'ingresos';
   if (t.includes('alquiler')) return 'alquileres';
   if (t.includes('servicio')) return 'servicios';
   if (t.includes('compra')) return 'compras';
   if (t.includes('sueldo')) return 'sueldos';
   if (t.includes('impuesto')) return 'impuestos';
   if (t.includes('banc')) return 'g. bancarios';
-  if (t.includes('inversion')) return 'inversiones';
+  if (t.includes('inversion') || t.includes('inversión') || t.includes('remodelaci')) return 'inversion';
+  if (t.includes('financiaci') || t.includes('prestamo') || t.includes('préstamo') || t.includes('dividendo')) return 'financiacion';
   return 'otros g.';
 };
 
@@ -84,6 +89,46 @@ const esSaldoInicial = (s: Seccion) => s.titulo.toUpperCase().includes('SALDO IN
 const esSeccionInversiones = (s: Seccion) => s.titulo.toLowerCase().includes('inversion');
 // Devuelve la sección de inversiones de un mes (o null)
 const inversionesDeMes = (md: MonthData): Seccion | null => md.secciones.find(esSeccionInversiones) || null;
+
+// ── Clasificación del flujo: operativo (del negocio) vs no operativo (inversión/financiación) ──
+// Permite separar el flujo "corriente" del que no lo es, para leer la salud real del negocio.
+//   saldo  = saldo inicial (no es movimiento)
+//   op-in  = ingreso operativo (ventas)
+//   op-eg  = egreso operativo (alquiler, servicios, compras, sueldos, impuestos, etc.)
+//   no-in  = ingreso NO operativo (acreditación de préstamos, aportes de socios, extraordinarios)
+//   inv    = inversión (obras de remodelación, otras inversiones)   → egreso no operativo
+//   fin    = financiación (pago de préstamos/cuotas, dividendos)     → egreso no operativo
+type Flujo = 'saldo' | 'op-in' | 'op-eg' | 'no-in' | 'inv' | 'fin';
+const flujoDeSeccion = (titulo: string): Flujo => {
+  const t = (titulo || '').toLowerCase();
+  if (t.includes('saldo inicial')) return 'saldo';
+  if (t.startsWith('ingreso')) {
+    // "INGRESOS NO OPERATIVOS" / "... EXTRAORDINARIOS" / "... FINANCIEROS"
+    if (/no\s*operativ|extraordinari|financ|no\s*corriente/.test(t)) return 'no-in';
+    return 'op-in';
+  }
+  if (t.includes('inversion') || t.includes('inversión') || t.includes('remodelaci')) return 'inv';
+  if (t.includes('financiaci') || t.includes('prestamo') || t.includes('préstamo') || t.includes('dividendo')) return 'fin';
+  return 'op-eg';
+};
+const esFlujoIngreso = (f: Flujo) => f === 'op-in' || f === 'no-in';
+const esFlujoNoOperativo = (f: Flujo) => f === 'no-in' || f === 'inv' || f === 'fin';
+// Suma operativo / no operativo de un mes (neto cada uno). netoTotal = operativo + noOperativo.
+function flujosDeMes(md: MonthData | null | undefined) {
+  let ingOp = 0, egrOp = 0, ingNoOp = 0, egrNoOp = 0;
+  (md?.secciones || []).forEach(s => {
+    const f = flujoDeSeccion(s.titulo);
+    if (f === 'saldo') return;
+    const tot = s.rubros.reduce((a, r) => a + (r.total || 0), 0);
+    if (f === 'op-in') ingOp += tot;
+    else if (f === 'op-eg') egrOp += Math.abs(tot);
+    else if (f === 'no-in') ingNoOp += tot;
+    else egrNoOp += Math.abs(tot); // inv + fin
+  });
+  const operativo = ingOp - egrOp;
+  const noOperativo = ingNoOp - egrNoOp;
+  return { ingOp, egrOp, ingNoOp, egrNoOp, operativo, noOperativo, netoTotal: operativo + noOperativo };
+}
 
 // Totales de ingresos y egresos de un mes por DÉCADA del mes (1-10, 11-20, 21-fin)
 function porDecada(md: MonthData) {
@@ -466,7 +511,13 @@ export default function MonthlyCashFlowView({ isReadOnly }: { isReadOnly?: boole
       ['NOMBRES DE SECCIÓN CON SIGNIFICADO'],
       ['', 'Si el título contiene "SALDO INICIAL" se trata como saldos de cuentas, no como movimiento.'],
       ['', 'Si el título empieza con "INGRESO" se suma como ingreso; el resto se toma como egreso.'],
-      ['', 'Si el título contiene "INVERSION" aparece además en el detalle de inversiones.'],
+      ['', 'Si el título contiene "INVERSION" o "FINANCIACION" aparece como NO operativo.'],
+      [],
+      ['OPERATIVO vs NO OPERATIVO (flujo del negocio)'],
+      ['', 'OPERATIVO (del negocio): ventas y gastos corrientes (alquiler, servicios, compras, sueldos, impuestos, etc.).'],
+      ['', 'NO OPERATIVO: "INGRESOS NO OPERATIVOS" (acreditación de préstamos, aportes de socios, extraordinarios),'],
+      ['', '              "INVERSIÓN" (obras de remodelación, otras inversiones) y "FINANCIACIÓN" (pago de préstamos, dividendos).'],
+      ['', 'Poné cada movimiento en la sección que corresponda para que el Flujo Operativo refleje solo el negocio.'],
     ];
     const wsAyuda = XLSX.utils.aoa_to_sheet(ayuda);
     wsAyuda['!cols'] = [{ wch: 5 }, { wch: 100 }];
@@ -491,9 +542,6 @@ export default function MonthlyCashFlowView({ isReadOnly }: { isReadOnly?: boole
   const toggleSection = (t: string) => setOpenSections(p => ({ ...p, [t]: !p[t] }));
 
   // Totales derivados para las tarjetas
-  const totIngresos = data?.resumenTotales['total ingresos'] || 0;
-  const totEgresos = data?.resumenTotales['total egresos'] || 0;
-  const totNeto = data?.resumenTotales['neto'] ?? (totIngresos - totEgresos);
   const saldoInicialResumen = data?.resumenTotales['saldo inicial'] || 0;
   // Si el resumen no trajo el saldo inicial, lo calculamos sumando el PRIMER día de cada cuenta
   // (Caja Central, Santander, etc.) de la sección "SALDO INICIAL".
@@ -504,10 +552,11 @@ export default function MonthlyCashFlowView({ isReadOnly }: { isReadOnly?: boole
   const saldoInicial = saldoInicialResumen || saldoSeccionCuentas;
   const acumulado = data?.resumenTotales['acumulado'] || 0;
 
+  // Flujo operativo (del negocio) vs no operativo (inversión + financiación).
+  const flujos = flujosDeMes(data);
+  const prevFlujos = flujosDeMes(prevData);
+
   // Equivalentes del MES ANTERIOR (para la variación de las tarjetas de arriba).
-  const prevTotIngresos = prevData?.resumenTotales['total ingresos'] || 0;
-  const prevTotEgresos = prevData?.resumenTotales['total egresos'] || 0;
-  const prevTotNeto = prevData?.resumenTotales['neto'] ?? (prevTotIngresos - prevTotEgresos);
   const prevPrimerDia = prevData?.dias?.[0];
   const prevSaldoInicial = prevData?.resumenTotales['saldo inicial']
     || (prevData?.secciones || [])
@@ -607,21 +656,37 @@ export default function MonthlyCashFlowView({ isReadOnly }: { isReadOnly?: boole
           </div>
 
           {activeTab === 'resumen' && (<>
-          {/* Tarjetas de resumen */}
+          {/* Tarjetas de resumen: foco en el flujo del negocio vs. lo no operativo */}
           <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
             {[
               { label: 'Saldo Inicial', val: saldoInicial, prev: prevData ? prevSaldoInicial : null, esIngreso: true, color: 'text-text-main' },
-              { label: 'Total Ingresos', val: totIngresos, prev: prevData ? prevTotIngresos : null, esIngreso: true, color: 'text-emerald-500' },
-              { label: 'Total Egresos', val: totEgresos, prev: prevData ? prevTotEgresos : null, esIngreso: false, color: 'text-red-500' },
-              { label: 'Neto del Mes', val: totNeto, prev: prevData ? prevTotNeto : null, esIngreso: true, color: totNeto >= 0 ? 'text-emerald-500' : 'text-red-500' },
+              { label: 'Flujo Operativo', sub: 'del negocio', val: flujos.operativo, prev: prevData ? prevFlujos.operativo : null, esIngreso: true, color: flujos.operativo >= 0 ? 'text-emerald-500' : 'text-red-500' },
+              { label: 'Flujo No Operativo', sub: 'inversión + financiación', val: flujos.noOperativo, prev: prevData ? prevFlujos.noOperativo : null, esIngreso: true, color: flujos.noOperativo >= 0 ? 'text-emerald-500' : 'text-red-500' },
+              { label: 'Neto Total', sub: 'operativo + no operativo', val: flujos.netoTotal, prev: prevData ? prevFlujos.netoTotal : null, esIngreso: true, color: flujos.netoTotal >= 0 ? 'text-emerald-500' : 'text-red-500' },
               { label: 'Acumulado', val: acumulado, prev: prevData ? prevAcumulado : null, esIngreso: true, color: 'text-brand-500' },
             ].map(c => (
               <div key={c.label} className="bg-bg-sidebar border border-border-dim rounded-xl p-4">
-                <p className="text-[8px] font-black uppercase tracking-[0.2em] text-text-dim mb-1">{c.label}</p>
+                <p className="text-[8px] font-black uppercase tracking-[0.2em] text-text-dim mb-0.5">{c.label}</p>
+                {c.sub && <p className="text-[7px] font-bold uppercase tracking-wider text-text-dim/60 mb-1">{c.sub}</p>}
                 <div className="flex items-end justify-between gap-2">
                   <p className={cn("text-[15px] font-mono font-black", c.color)}>{fmt(c.val)}</p>
                   <span className="mb-0.5"><VarPct cur={c.val} prev={c.prev} esIngreso={c.esIngreso} /></span>
                 </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Desglose: ingresos/egresos operativos y no operativos */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            {[
+              { label: 'Ingresos Operativos', val: flujos.ingOp, color: 'text-emerald-500' },
+              { label: 'Egresos Operativos', val: flujos.egrOp, color: 'text-red-500' },
+              { label: 'Ingresos No Operativos', val: flujos.ingNoOp, color: 'text-emerald-400' },
+              { label: 'Egresos No Operativos', val: flujos.egrNoOp, color: 'text-red-400' },
+            ].map(c => (
+              <div key={c.label} className="bg-bg-accent/20 border border-border-dim/60 rounded-lg px-4 py-2.5 flex items-center justify-between">
+                <span className="text-[8px] font-black uppercase tracking-[0.15em] text-text-dim">{c.label}</span>
+                <span className={cn("text-[12px] font-mono font-black", c.color)}>{fmt(c.val)}</span>
               </div>
             ))}
           </div>
@@ -646,10 +711,13 @@ export default function MonthlyCashFlowView({ isReadOnly }: { isReadOnly?: boole
             </div>
           ))}
 
-          {/* Secciones de ingresos y egresos (excluye saldo inicial) */}
-          <div className="space-y-3">
-            {data.secciones.filter(s => !s.titulo.toUpperCase().includes('SALDO INICIAL')).map(s => {
-              const esIngreso = s.titulo.toLowerCase().startsWith('ingreso');
+          {/* Secciones agrupadas en OPERATIVO vs NO OPERATIVO (excluye saldo inicial) */}
+          {(() => {
+            const noSaldo = data.secciones.filter(s => !esSaldoInicial(s));
+            const operativas = noSaldo.filter(s => !esFlujoNoOperativo(flujoDeSeccion(s.titulo)));
+            const noOperativas = noSaldo.filter(s => esFlujoNoOperativo(flujoDeSeccion(s.titulo)));
+            const renderSec = (s: Seccion) => {
+              const esIngreso = esFlujoIngreso(flujoDeSeccion(s.titulo));
               const isOpen = openSections[s.titulo] ?? false;
               return (
                 <div key={s.titulo} className="bg-bg-sidebar border border-border-dim rounded-xl overflow-hidden">
@@ -679,8 +747,32 @@ export default function MonthlyCashFlowView({ isReadOnly }: { isReadOnly?: boole
                   )}
                 </div>
               );
-            })}
-          </div>
+            };
+            const GrupoHeader = ({ titulo, subtitulo, neto, netoPrev }: { titulo: string; subtitulo: string; neto: number; netoPrev: number | null }) => (
+              <div className="flex items-center justify-between px-1 pt-2">
+                <div>
+                  <h3 className="text-[11px] font-black uppercase tracking-widest text-text-main">{titulo}</h3>
+                  <p className="text-[8px] font-bold uppercase tracking-wider text-text-dim/60">{subtitulo}</p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <VarPct cur={neto} prev={netoPrev} esIngreso={true} />
+                  <span className={cn("text-[13px] font-mono font-black", neto >= 0 ? "text-emerald-500" : "text-red-500")}>{fmt(neto)}</span>
+                </div>
+              </div>
+            );
+            return (
+              <div className="space-y-3">
+                <GrupoHeader titulo="Operativo · del negocio" subtitulo="Ventas menos gastos corrientes = flujo operativo" neto={flujos.operativo} netoPrev={prevData ? prevFlujos.operativo : null} />
+                {operativas.map(renderSec)}
+                {noOperativas.length > 0 && (
+                  <div className="pt-2">
+                    <GrupoHeader titulo="No Operativo · inversión y financiación" subtitulo="Préstamos, obras, inversiones y dividendos" neto={flujos.noOperativo} netoPrev={prevData ? prevFlujos.noOperativo : null} />
+                    <div className="space-y-3 mt-3">{noOperativas.map(renderSec)}</div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
           </>)}
 
           {activeTab === 'analisis' && (
