@@ -17,26 +17,40 @@ import { cn } from '@/src/lib/utils';
 import { supabase } from '../lib/supabase';
 
 // Etiquetas que aparecen en la columna de TOTALES solo en filas de encabezado de sección
-const HEADER_AG = new Set(['ingresos iniciales','ingresos','ingresos no operativos','alquileres','servicios','compras','sueldos','impuestos','g. bancarios','otros g.','inversiones','inversion','financiacion']);
+const HEADER_AG = new Set(['ingresos iniciales','ingresos','ingresos no operativos','alquileres','servicios','compras','sueldos','impuestos','g. bancarios','otros g.','inversiones','inversion','financiacion','dividendos']);
+
+// Respaldo: si un encabezado de sección viene SIN etiqueta en la columna TOTALES, lo
+// reconocemos por el título cuando es inconfundiblemente un encabezado de sección (y no un
+// rubro). Devuelve la etiqueta equivalente o null. Se usa solo cuando la celda TOTALES está
+// vacía, así no afecta a las planillas que ya traen etiqueta.
+const tagPorTituloSeccion = (label: string): string | null => {
+  const t = (label || '').trim().toLowerCase();
+  if (/^ingresos?\s+no\s+operativ/.test(t)) return 'ingresos no operativos';
+  if (/^inversiones?\s+no\s+operativ/.test(t)) return 'financiacion';
+  if (/^inversiones?\s+operativ/.test(t)) return 'inversion';
+  if (/^dividendos?\b/.test(t) && /no\s*operativ|\(/.test(t)) return 'dividendos'; // "DIVIDENDOS (No operativo)"
+  return null;
+};
 
 // Estructura por defecto de la plantilla, cuando todavía no hay ningún mes cargado
 // del cual copiar las cuentas reales. Los títulos importan (definen si la sección es
 // de ingresos, de saldo inicial o de inversiones); la etiqueta solo marca el corte.
 const PLANTILLA_SECCIONES: Array<{ titulo: string; tag: string; rubros: string[] }> = [
-  { titulo: 'SALDO INICIAL', tag: 'ingresos iniciales', rubros: ['Caja', 'Banco', 'Mercado Pago'] },
+  { titulo: 'SALDO INICIAL', tag: 'ingresos iniciales', rubros: ['Caja Central', 'Santander', 'BBVA', 'Ciudad', 'Mercado Pago', 'Banco Macro', 'Banco Nación'] },
   // ── OPERATIVO (del negocio) ──
-  { titulo: 'INGRESOS OPERATIVOS', tag: 'ingresos', rubros: ['Ventas Salón', 'Ventas Delivery', 'Ventas Tarjetas', 'Pedidos Ya', 'Mercado Pago', 'Otros Ingresos Operativos'] },
-  { titulo: 'ALQUILERES', tag: 'alquileres', rubros: ['Alquiler Local'] },
-  { titulo: 'SERVICIOS', tag: 'servicios', rubros: ['Luz', 'Gas', 'Agua', 'Internet'] },
-  { titulo: 'COMPRAS', tag: 'compras', rubros: ['Mercadería', 'Bebidas', 'Descartables'] },
-  { titulo: 'SUELDOS', tag: 'sueldos', rubros: ['Sueldos', 'Cargas Sociales'] },
-  { titulo: 'IMPUESTOS', tag: 'impuestos', rubros: ['IVA', 'Ingresos Brutos', 'Municipal'] },
-  { titulo: 'G. BANCARIOS', tag: 'g. bancarios', rubros: ['Comisiones', 'Mantenimiento de Cuenta'] },
-  { titulo: 'OTROS G.', tag: 'otros g.', rubros: ['Varios'] },
-  // ── NO OPERATIVO (inversión y financiación) ──
-  { titulo: 'INGRESOS NO OPERATIVOS', tag: 'ingresos no operativos', rubros: ['Acreditación de Préstamos', 'Aportes de Socios', 'Otros Ingresos Extraordinarios'] },
-  { titulo: 'INVERSIÓN', tag: 'inversion', rubros: ['Obras de Remodelación', 'Otras Inversiones'] },
-  { titulo: 'FINANCIACIÓN', tag: 'financiacion', rubros: ['Pago de Préstamos / Cuotas', 'Dividendos'] },
+  { titulo: 'Ingresos', tag: 'ingresos', rubros: ['Ingresos en efectivo Caja Central (retiros)', 'Ingresos Tarjetas - Santander', 'Ingresos Pedidos Ya - BBVA', 'Ingresos Mercado Pago', 'Otros Ingresos Ordinarios'] },
+  { titulo: 'Alquileres y Comisiones', tag: 'alquileres', rubros: ['Barrio Norte', 'Barrio Sur', 'Perón', 'Tafí Viejo', 'Mercato', 'Flip', 'Mate de Luna Y Oficina', 'Comisiones Socios Sucursales', 'Otros'] },
+  { titulo: 'Servicios', tag: 'servicios', rubros: ['Luz', 'Agua', 'Gas', 'Telefonía e Internet', 'Informaticos', 'Otros'] },
+  { titulo: 'Compras y contrataciones', tag: 'compras', rubros: ['Pago a Proveedores', 'Honorarios profesionales', 'Pago Servicio de Limpieza', 'Maxiconsumo', 'Gomez Pardo', 'Mercofrut'] },
+  { titulo: 'Sueldos', tag: 'sueldos', rubros: ['Sueldos Sucursales', 'Sueldos Administración', 'Sueldos Producción', 'Sueldos Almacén y Mantenimiento', 'Sueldo Encargados', 'Adelantos de Sueldo', 'Variables', 'Otros Conceptos de Sueldos', 'Sueldos Socios', 'Pago de F931/ Salud Pública'] },
+  { titulo: 'Impuestos', tag: 'impuestos', rubros: ['Retenciones sufridas', 'Pago de Planes AFIP', 'Otros Pagos de AFIP', 'Impuestos Municipales', 'Impuestos Provinciales', 'Otros'] },
+  { titulo: 'Gastos Bancarios - Tarjetas', tag: 'g. bancarios', rubros: ['Gastos Bancarios (comisiones e impuestos)', 'Gastos Payway/Getnet', 'Pago Tarjeta de Crédito', 'Otros'] },
+  { titulo: 'OTROS GASTOS', tag: 'otros g.', rubros: ['Mantenimiento/Reparacion', 'Uniformes', 'Eventos', 'Publicidad', 'Librería', 'Logisticos', 'Legales', 'Seguros', 'Cartas/Tarjetas/Folletos', 'Otros'] },
+  { titulo: 'Inversiones Operativas', tag: 'inversion', rubros: ['Compra de Máquinas Y Muebles', 'Compra de Equipamiento menor', 'Compra de Moneda Extranjera'] },
+  // ── NO OPERATIVO (ingresos extraordinarios, inversión y financiación) ──
+  { titulo: 'Ingresos No Operativos', tag: 'ingresos no operativos', rubros: ['Acreditación de Préstamos', 'Otros Ingresos no Operativos'] },
+  { titulo: 'Inversiones No Operativas - Financiación', tag: 'financiacion', rubros: ['Pago de Préstamos (cuotas)', 'Obras de Remodelación', 'Obras de Apertura', 'Otras Marcas', 'Otras Inversiones'] },
+  { titulo: 'DIVIDENDOS (No operativo)', tag: 'dividendos', rubros: ['Dividendos'] },
 ];
 
 // La etiqueta de la columna TOTALES solo sirve para que el importador detecte que la
@@ -51,9 +65,11 @@ const tagParaTitulo = (titulo: string): string => {
   if (t.includes('compra')) return 'compras';
   if (t.includes('sueldo')) return 'sueldos';
   if (t.includes('impuesto')) return 'impuestos';
-  if (t.includes('banc')) return 'g. bancarios';
-  if (t.includes('inversion') || t.includes('inversión') || t.includes('remodelaci')) return 'inversion';
-  if (t.includes('financiaci') || t.includes('prestamo') || t.includes('préstamo') || t.includes('dividendo')) return 'financiacion';
+  if (t.includes('banc') || t.includes('tarjeta')) return 'g. bancarios';
+  if (t.includes('dividendo')) return 'dividendos';
+  if (t.includes('inversion') || t.includes('inversión') || t.includes('remodelaci'))
+    return /no\s*operativ/.test(t) ? 'financiacion' : 'inversion';
+  if (t.includes('financiaci') || t.includes('prestamo') || t.includes('préstamo')) return 'financiacion';
   return 'otros g.';
 };
 
@@ -99,28 +115,41 @@ const inversionesDeMes = (md: MonthData): Seccion | null => md.secciones.find(es
 //   inv    = inversión (obras de remodelación, otras inversiones)   → egreso no operativo
 //   fin    = financiación (pago de préstamos/cuotas, dividendos)     → egreso no operativo
 type Flujo = 'saldo' | 'op-in' | 'op-eg' | 'no-in' | 'inv' | 'fin';
+// ¿El título declara explícitamente si es operativo o no? (p.ej. "Inversiones Operativas",
+// "Inversiones No Operativas", "Ingresos No Operativos", "Dividendos (No operativo)").
+// Cuando lo hace, le creemos al título y NO reclasificamos por rubro.
+const seccionEsExplicita = (t: string) =>
+  /\boperativ|no\s*corriente|extraordinari|financiaci|dividendo/.test(t);
 const flujoDeSeccion = (titulo: string): Flujo => {
   const t = (titulo || '').toLowerCase();
   if (t.includes('saldo inicial')) return 'saldo';
+  const noOp = /no\s*operativ|no\s*corriente|extraordinari/.test(t);
+  const esOp = /\boperativ/.test(t) && !noOp; // "operativa/operativo" explícito y afirmativo
   if (t.startsWith('ingreso')) {
-    // "INGRESOS NO OPERATIVOS" / "... EXTRAORDINARIOS" / "... FINANCIEROS"
-    if (/no\s*operativ|extraordinari|financ|no\s*corriente/.test(t)) return 'no-in';
+    if (noOp || /financ/.test(t)) return 'no-in';
     return 'op-in';
   }
+  // El título manda cuando aclara operativo / no operativo.
+  if (esOp) return 'op-eg';   // "Inversiones Operativas" → egreso operativo
+  if (noOp) return 'inv';     // "Inversiones No Operativas" → egreso no operativo
   // Gastos bancarios / tarjetas son OPERATIVOS aunque el título mencione "préstamos".
   if (t.includes('banc') || t.includes('tarjeta')) return 'op-eg';
+  if (t.includes('dividendo')) return 'fin';
+  if (t.includes('financiaci') || t.includes('prestamo') || t.includes('préstamo')) return 'fin';
   if (t.includes('inversion') || t.includes('inversión') || t.includes('remodelaci')) return 'inv';
-  if (t.includes('financiaci') || t.includes('prestamo') || t.includes('préstamo') || t.includes('dividendo')) return 'fin';
   return 'op-eg';
 };
-// Clasificación a nivel de RUBRO: parte del flujo de la sección y lo ajusta por el nombre
-// del rubro, para separar bien las secciones mixtas (p.ej. la vieja "Inversiones y Cuotas
-// Préstamo", donde compra de equipamiento/máquinas es operativo pero el pago de préstamos,
-// obras, otras inversiones y dividendos no lo son).
+// Clasificación a nivel de RUBRO: parte del flujo de la sección y, SOLO si el título no
+// declara el tipo, lo ajusta por el nombre del rubro. Así separamos bien las secciones
+// mixtas viejas (p.ej. "Inversiones y Cuotas Préstamo", donde compra de equipamiento/
+// máquinas es operativo pero pago de préstamos, obras, otras inversiones y dividendos no),
+// sin pisar las secciones nuevas donde el usuario ya aclaró Operativas / No Operativas.
 const flujoDeRubro = (seccionTitulo: string, rubroNombre: string): Flujo => {
   const base = flujoDeSeccion(seccionTitulo);
-  // Saldo y los ingresos se clasifican por sección (no se desglosan por rubro acá).
+  // Saldo e ingresos se clasifican por sección (no se desglosan por rubro acá).
   if (base === 'saldo' || base === 'op-in' || base === 'no-in') return base;
+  // Si el título ya declara operativo / no operativo, se respeta tal cual.
+  if (seccionEsExplicita((seccionTitulo || '').toLowerCase())) return base;
   const r = (rubroNombre || '').toLowerCase();
   // Rubros NO operativos aunque la sección sea operativa.
   if (/pago\s+de\s+pr[eé]stamo|cuota.*pr[eé]stamo|pr[eé]stamo.*cuota/.test(r)) return 'fin';
@@ -374,7 +403,8 @@ export default function MonthlyCashFlowView({ isReadOnly }: { isReadOnly?: boole
         // ¿Encabezado de sección? (la celda de totales tiene una etiqueta conocida).
         // Se chequea PRIMERO para que el header "SALDO INICIAL" de la sección de cuentas
         // no se confunda con la fila de resumen "Saldo Inicial".
-        if (HEADER_AG.has(ag)) {
+        // Si no hay etiqueta, se intenta reconocer el encabezado por el título (respaldo).
+        if (HEADER_AG.has(ag) || (!ag && tagPorTituloSeccion(label))) {
           cur = { titulo: label, rubros: [], total: 0 };
           secciones.push(cur);
           continue;
