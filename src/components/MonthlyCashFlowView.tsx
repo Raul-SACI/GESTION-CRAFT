@@ -46,10 +46,10 @@ const PLANTILLA_SECCIONES: Array<{ titulo: string; tag: string; rubros: string[]
   { titulo: 'Impuestos', tag: 'impuestos', rubros: ['Retenciones sufridas', 'Pago de Planes AFIP', 'Otros Pagos de AFIP', 'Impuestos Municipales', 'Impuestos Provinciales', 'Otros'] },
   { titulo: 'Gastos Bancarios - Tarjetas', tag: 'g. bancarios', rubros: ['Gastos Bancarios (comisiones e impuestos)', 'Gastos Payway/Getnet', 'Pago Tarjeta de Crédito', 'Otros'] },
   { titulo: 'OTROS GASTOS', tag: 'otros g.', rubros: ['Mantenimiento/Reparacion', 'Uniformes', 'Eventos', 'Publicidad', 'Librería', 'Logisticos', 'Legales', 'Seguros', 'Cartas/Tarjetas/Folletos', 'Otros'] },
-  { titulo: 'Inversiones Operativas', tag: 'inversion', rubros: ['Compra de Máquinas Y Muebles', 'Compra de Equipamiento menor', 'Compra de Moneda Extranjera'] },
+  { titulo: 'Inversiones Operativas', tag: 'inversion', rubros: ['Compra de Máquinas Y Muebles', 'Compra de Equipamiento menor'] },
   // ── NO OPERATIVO (ingresos extraordinarios, inversión y financiación) ──
   { titulo: 'Ingresos No Operativos', tag: 'ingresos no operativos', rubros: ['Acreditación de Préstamos', 'Otros Ingresos no Operativos'] },
-  { titulo: 'Inversiones No Operativas - Financiación', tag: 'financiacion', rubros: ['Pago de Préstamos (cuotas)', 'Obras de Remodelación', 'Obras de Apertura', 'Otras Marcas', 'Otras Inversiones'] },
+  { titulo: 'Inversiones No Operativas - Financiación', tag: 'financiacion', rubros: ['Compra de Moneda Extranjera', 'Pago de Préstamos (cuotas)', 'Obras de Remodelación', 'Obras de Apertura', 'Otras Marcas', 'Otras Inversiones'] },
   { titulo: 'DIVIDENDOS (No operativo)', tag: 'dividendos', rubros: ['Dividendos'] },
 ];
 
@@ -148,15 +148,16 @@ const flujoDeRubro = (seccionTitulo: string, rubroNombre: string): Flujo => {
   const base = flujoDeSeccion(seccionTitulo);
   // Saldo e ingresos se clasifican por sección (no se desglosan por rubro acá).
   if (base === 'saldo' || base === 'op-in' || base === 'no-in') return base;
+  const r = (rubroNombre || '').toLowerCase();
+  // Compra de moneda extranjera: SIEMPRE no operativa, aun en una sección operativa.
+  if (/moneda\s+extranjera/.test(r)) return 'inv';
   // Si el título ya declara operativo / no operativo, se respeta tal cual.
   if (seccionEsExplicita((seccionTitulo || '').toLowerCase())) return base;
-  const r = (rubroNombre || '').toLowerCase();
   // Rubros NO operativos aunque la sección sea operativa.
   if (/pago\s+de\s+pr[eé]stamo|cuota.*pr[eé]stamo|pr[eé]stamo.*cuota/.test(r)) return 'fin';
   if (/dividendo/.test(r)) return 'fin';
   if (/obra|remodelaci|apertura/.test(r)) return 'inv';
   if (/otras?\s+inversion|inversion.*socio|aporte.*socio/.test(r)) return 'inv';
-  if (/moneda\s+extranjera/.test(r)) return 'inv';
   // Rubros operativos aunque la sección sea de inversión (compra de equipamiento/máquinas).
   if (/compra.*(m[aá]quina|mueble|equipamiento|equipo|utensilio|herramienta)/.test(r)) return 'op-eg';
   return base;
