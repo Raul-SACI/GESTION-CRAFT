@@ -918,12 +918,15 @@ function AnalysisTab({ allData, currentMonth, monthLabel, monthShort }: {
     const acum = md.resumenTotales?.['acumulado'] || 0;
     const tramos = porDecada(md);
     const pe = puntoEquilibrioDeMes(md, cuentasExcluidas);
+    const fl = flujosDeMes(md);
     return {
       month: md.month,
       mesLabel: monthLabel(md.month),
       ingresos: ing,
       egresos: egr,
       neto: ing - egr,
+      operativo: fl.operativo,
+      noOperativo: fl.noOperativo,
       acumulado: acum,
       tramos,
       pe,
@@ -1005,12 +1008,15 @@ function AnalysisTab({ allData, currentMonth, monthLabel, monthShort }: {
     // Titulares del mes
     const ingresosMes = currentMonth.resumenTotales?.['total ingresos'] || 0;
     const egresosMes = currentMonth.resumenTotales?.['total egresos'] || 0;
+    const flMes = flujosDeMes(currentMonth);
     autoTable(doc, {
       head: [['Indicador', 'Valor']],
       body: [
         ['Total de ingresos del mes', `$${pdfNum(ingresosMes)}`],
         ['Total de egresos del mes', `$${pdfNum(egresosMes)}`],
-        ['Neto del mes', `$${pdfNum(ingresosMes - egresosMes)}`],
+        ['Flujo operativo (del negocio)', `$${pdfNum(flMes.operativo)}`],
+        ['Flujo no operativo (inversion + financiacion)', `$${pdfNum(flMes.noOperativo)}`],
+        ['Neto total del mes', `$${pdfNum(ingresosMes - egresosMes)}`],
         ['Acumulado', `$${pdfNum(currentMonth.resumenTotales?.['acumulado'] || 0)}`],
         ['Tramo más ajustado', `Días ${peorTramo.label} · $${pdfNum(peorTramo.neto)}`],
         ['Mejor mes de la serie (neto)', `${pdfTxt(mejorMes?.mes || '-')} · $${pdfNum(mejorMes?.neto || 0)}`],
@@ -1018,6 +1024,25 @@ function AnalysisTab({ allData, currentMonth, monthLabel, monthShort }: {
       ],
       startY: y, margin: { left: M, right: M }, ...baseTable,
       columnStyles: { 0: { cellWidth: CW - 70 }, 1: { cellWidth: 70, halign: 'right', fontStyle: 'bold' } },
+    });
+    y = (doc as any).lastAutoTable.finalY + 8;
+
+    // Desglose operativo vs no operativo del mes
+    doc.setFont(PDF_FONT, 'bold'); doc.setFontSize(11); doc.setTextColor(...PDF_DARK);
+    doc.text('Operativo vs No Operativo', M, y); y += 3;
+    autoTable(doc, {
+      head: [['Concepto', 'Monto']],
+      body: [
+        ['Ingresos operativos (ventas)', `$${pdfNum(flMes.ingOp)}`],
+        ['Egresos operativos (gastos corrientes)', `$${pdfNum(flMes.egrOp)}`],
+        ['= Flujo operativo', `$${pdfNum(flMes.operativo)}`],
+        ['Ingresos no operativos (prestamos, aportes, extraordinarios)', `$${pdfNum(flMes.ingNoOp)}`],
+        ['Egresos no operativos (inversion + financiacion)', `$${pdfNum(flMes.egrNoOp)}`],
+        ['= Flujo no operativo', `$${pdfNum(flMes.noOperativo)}`],
+      ],
+      startY: y, margin: { left: M, right: M }, ...baseTable,
+      columnStyles: { 0: { cellWidth: CW - 70 }, 1: { cellWidth: 70, halign: 'right', fontStyle: 'bold' } },
+      didParseCell: (d: any) => { if (d.section === 'body' && String(d.row.raw?.[0] || '').startsWith('=')) { d.cell.styles.fontStyle = 'bold'; d.cell.styles.fillColor = [238, 242, 246]; } },
     });
     y = (doc as any).lastAutoTable.finalY + 8;
 
@@ -1161,6 +1186,8 @@ function AnalysisTab({ allData, currentMonth, monthLabel, monthShort }: {
         ['Total Ingresos', ...meses.map(m => num(m.ingresos)), num(sumM(m => m.ingresos))],
         ['Total Egresos', ...meses.map(m => num(m.egresos)), num(sumM(m => m.egresos))],
         ['Neto del Mes', ...meses.map(m => num(m.neto)), num(sumM(m => m.neto))],
+        ['Flujo Operativo', ...meses.map(m => num(m.operativo)), num(sumM(m => m.operativo))],
+        ['Flujo No Operativo', ...meses.map(m => num(m.noOperativo)), num(sumM(m => m.noOperativo))],
         ['Acumulado', ...meses.map(m => num(m.acumulado)), num(ultAcum)],
         ['Punto de Equilibrio', ...meses.map(m => m.pe?.alcanzado ? `Día ${m.pe.dia}` : 'No alcanzado'), '—'],
         ['Tramo 1 a 10 (neto)', ...meses.map(m => num(m.tramos[0].neto)), num(sumM(m => m.tramos[0].neto))],
@@ -1327,6 +1354,7 @@ function AnalysisTab({ allData, currentMonth, monthLabel, monthShort }: {
             {(() => {
               const sumC = (f: (m: any) => number) => datosConsolidados.reduce((a, m) => a + f(m), 0);
               const totIng = sumC(m => m.ingresos), totEgr = sumC(m => m.egresos), totNet = sumC(m => m.neto);
+              const totOp = sumC(m => m.operativo), totNoOp = sumC(m => m.noOperativo);
               const ultAcum = datosConsolidados.length ? datosConsolidados[datosConsolidados.length - 1].acumulado : 0;
               const totT = [0, 1, 2].map(i => sumC(m => m.tramos[i].neto));
               const totCell = "py-2 px-3 text-right font-mono font-black whitespace-nowrap bg-bg-accent/30";
@@ -1346,6 +1374,16 @@ function AnalysisTab({ allData, currentMonth, monthLabel, monthShort }: {
                 <td className="py-2 px-2 font-black uppercase text-[8px] tracking-widest text-text-main sticky left-0 bg-bg-sidebar">Neto del Mes</td>
                 {datosConsolidados.map(m => <td key={m.month} className={cn("py-2 px-3 text-right font-mono font-black whitespace-nowrap", m.neto >= 0 ? "text-emerald-500" : "text-red-500")}>{fmt(m.neto)}</td>)}
                 <td className={cn(totCell, totNet >= 0 ? "text-emerald-500" : "text-red-500")}>{fmt(totNet)}</td>
+              </tr>
+              <tr>
+                <td className="py-2 px-2 font-black uppercase text-[8px] tracking-widest text-text-dim sticky left-0 bg-bg-sidebar pl-4">Flujo Operativo</td>
+                {datosConsolidados.map(m => <td key={m.month} className={cn("py-2 px-3 text-right font-mono font-black whitespace-nowrap", m.operativo >= 0 ? "text-emerald-500" : "text-red-500")}>{fmt(m.operativo)}</td>)}
+                <td className={cn(totCell, totOp >= 0 ? "text-emerald-500" : "text-red-500")}>{fmt(totOp)}</td>
+              </tr>
+              <tr>
+                <td className="py-2 px-2 font-black uppercase text-[8px] tracking-widest text-text-dim sticky left-0 bg-bg-sidebar pl-4">Flujo No Operativo</td>
+                {datosConsolidados.map(m => <td key={m.month} className={cn("py-2 px-3 text-right font-mono font-black whitespace-nowrap", m.noOperativo >= 0 ? "text-emerald-500" : "text-red-500")}>{fmt(m.noOperativo)}</td>)}
+                <td className={cn(totCell, totNoOp >= 0 ? "text-emerald-500" : "text-red-500")}>{fmt(totNoOp)}</td>
               </tr>
               <tr>
                 <td className="py-2 px-2 font-black uppercase text-[8px] tracking-widest text-brand-500 sticky left-0 bg-bg-sidebar">Acumulado</td>
