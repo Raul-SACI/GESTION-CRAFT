@@ -449,15 +449,28 @@ export default function MonthlyCashFlowView({ isReadOnly }: { isReadOnly?: boole
     const cantDias = new Date(y, m, 0).getDate();
     const dias = Array.from({ length: cantDias }, (_, i) => i + 1);
 
-    // Estructura: la del mes que se está viendo, o el modelo por defecto
-    const base = data && data.secciones?.length
-      ? data.secciones.map(s => ({
+    // Estructura: el modelo NUEVO (operativo/no operativo) o copiar la del mes que se está
+    // viendo. Si hay un mes cargado se pregunta, porque copiar conserva el plan de cuentas
+    // real pero arrastra la estructura vieja; el modelo nuevo ya viene separado por flujo.
+    const hayMes = Boolean(data && data.secciones?.length);
+    let usarModeloNuevo = true;
+    if (hayMes) {
+      usarModeloNuevo = window.confirm(
+        '¿Qué estructura querés en la plantilla?\n\n' +
+        '• Aceptar → MODELO NUEVO, ya separado en Operativo / No Operativo ' +
+        '(Ingresos Operativos, Ingresos No Operativos, Inversión, Financiación).\n\n' +
+        '• Cancelar → copiar la estructura del mes que estás viendo (conserva tus cuentas, ' +
+        'pero mantiene la estructura vieja).'
+      );
+    }
+    const base = (hayMes && !usarModeloNuevo)
+      ? data!.secciones.map(s => ({
           titulo: s.titulo,
           tag: tagParaTitulo(s.titulo),
           rubros: s.rubros.map(r => r.nombre)
         }))
       : PLANTILLA_SECCIONES;
-    const copiadaDeMes = Boolean(data && data.secciones?.length);
+    const copiadaDeMes = hayMes && !usarModeloNuevo;
 
     const vacias = () => dias.map(() => null);
     const grid: any[][] = [];
@@ -489,7 +502,7 @@ export default function MonthlyCashFlowView({ isReadOnly }: { isReadOnly?: boole
       [`Generada para: ${monthLabel(month)} (${cantDias} días)`],
       [copiadaDeMes
         ? `Las secciones y cuentas se copiaron de la planilla de ${monthLabel(selectedMonth)} que ya tenés cargada.`
-        : 'Todavía no hay ninguna planilla cargada, así que las secciones y cuentas son un modelo de ejemplo.'],
+        : 'Estructura: MODELO NUEVO, separado en Operativo / No Operativo. Las cuentas son un ejemplo: renombralas o agregá las tuyas.'],
       [],
       ['CÓMO COMPLETARLA'],
       ['1', 'Cargá los importes de cada cuenta en la columna del día que corresponde.'],
