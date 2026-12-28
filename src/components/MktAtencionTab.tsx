@@ -307,42 +307,46 @@ export default function MktAtencionTab({ branches, month, isReadOnly = false }: 
       .map(b => ({ b, r: get(f.id, b.id) }))
       .filter(({ r }) => (r.pedidos || 0) > 0 || (r.cantidad || 0) > 0 || (r.comentarios || '').trim() !== '');
 
-    // Columnas: Sucursal · [Cant pedidos · Ped vs ant] · Reseñas · 5-3 · 2-1 · % NEG · Vs sem. ant. · Comentarios
+    // Columnas: Sucursal · [Cant pedidos · Ped vs ant] · Reseñas · Reseñas vs ant · 5-3 · 2-1 · % NEG · % Neg vs ant · Comentarios
     const head = conPed
-      ? [['', 'CANT DE\nPEDIDOS', 'PEDIDOS\nVS ANT.', 'RESEÑAS\n(TOTAL)', '5-3', '2-1', '% NEG', '% NEG\nVS ANT.', 'COMENTARIOS NEGATIVOS']]
-      : [['', 'RESEÑAS\n(TOTAL)', '5-3', '2-1', '% NEG', '% NEG\nVS ANT.', 'COMENTARIOS NEGATIVOS']];
+      ? [['', 'CANT DE\nPEDIDOS', 'PEDIDOS\nVS ANT.', 'RESEÑAS\n(TOTAL)', 'RESEÑAS\nVS ANT.', '5-3', '2-1', '% NEG', '% NEG\nVS ANT.', 'COMENTARIOS NEGATIVOS']]
+      : [['', 'RESEÑAS\n(TOTAL)', 'RESEÑAS\nVS ANT.', '5-3', '2-1', '% NEG', '% NEG\nVS ANT.', 'COMENTARIOS NEGATIVOS']];
     const body = filas.map(({ b, r }) => {
       const base = conPed ? (r.pedidos || 0) : r.cantidad;
       const cur = base > 0 ? (r.bajas / base) * 100 : null;
       const pctNeg = cur !== null ? `${Math.round(cur)}%` : '—';
       const vs = deltaTexto(cur, prevNeg[key(f.id, b.id)]);
       const vsPed = deltaPedTexto(r.pedidos || 0, prevPed[key(f.id, b.id)]);
+      const vsCant = deltaPedTexto(r.cantidad || 0, prevCant[key(f.id, b.id)]);
       const name = b.name.replace(/^craft\s+/i, '').toUpperCase();
       return conPed
-        ? [name, String(r.pedidos || 0), vsPed, String(r.cantidad || 0), String(r.altas || 0), String(r.bajas || 0), pctNeg, vs, r.comentarios || '']
-        : [name, String(r.cantidad || 0), String(r.altas || 0), String(r.bajas || 0), pctNeg, vs, r.comentarios || ''];
+        ? [name, String(r.pedidos || 0), vsPed, String(r.cantidad || 0), vsCant, String(r.altas || 0), String(r.bajas || 0), pctNeg, vs, r.comentarios || '']
+        : [name, String(r.cantidad || 0), vsCant, String(r.altas || 0), String(r.bajas || 0), pctNeg, vs, r.comentarios || ''];
     });
     // Índices de las columnas de variación (para colorear según signo).
     const pedVsIdx = conPed ? 2 : -1;   // pedidos: + = verde (más), - = rojo (menos)
-    const negVsIdx = conPed ? 7 : 5;    // % neg: - = verde (mejoró), + = rojo (empeoró)
+    const cantVsIdx = conPed ? 4 : 2;   // reseñas: + = verde (más), - = rojo (menos)
+    const negVsIdx = conPed ? 8 : 6;    // % neg: - = verde (mejoró), + = rojo (empeoró)
     const columnStyles: any = conPed ? {
-      0: { fillColor: RED, textColor: [255, 255, 255], fontStyle: 'bold', halign: 'center', cellWidth: 26, fontSize: 9 },
-      1: { halign: 'center', cellWidth: 20, fontSize: 13, fontStyle: 'bold', textColor: [70, 70, 70] },
+      0: { fillColor: RED, textColor: [255, 255, 255], fontStyle: 'bold', halign: 'center', cellWidth: 24, fontSize: 9 },
+      1: { halign: 'center', cellWidth: 19, fontSize: 13, fontStyle: 'bold', textColor: [70, 70, 70] },
       2: { halign: 'center', cellWidth: 15, fontSize: 9, fontStyle: 'bold' },
-      3: { halign: 'center', cellWidth: 19, fontSize: 12, fontStyle: 'bold', textColor: [70, 70, 70] },
-      4: { halign: 'center', cellWidth: 12, fontSize: 12, fontStyle: 'bold', textColor: [70, 70, 70] },
+      3: { halign: 'center', cellWidth: 18, fontSize: 12, fontStyle: 'bold', textColor: [70, 70, 70] },
+      4: { halign: 'center', cellWidth: 15, fontSize: 9, fontStyle: 'bold' },
       5: { halign: 'center', cellWidth: 12, fontSize: 12, fontStyle: 'bold', textColor: [70, 70, 70] },
-      6: { halign: 'center', cellWidth: 14, fontSize: 11, fontStyle: 'bold', textColor: RED },
-      7: { halign: 'center', cellWidth: 15, fontSize: 9, fontStyle: 'bold' },
-      8: { halign: 'left', fontSize: 7.5, textColor: [95, 65, 65] },
+      6: { halign: 'center', cellWidth: 12, fontSize: 12, fontStyle: 'bold', textColor: [70, 70, 70] },
+      7: { halign: 'center', cellWidth: 14, fontSize: 11, fontStyle: 'bold', textColor: RED },
+      8: { halign: 'center', cellWidth: 15, fontSize: 9, fontStyle: 'bold' },
+      9: { halign: 'left', fontSize: 7.5, textColor: [95, 65, 65] },
     } : {
       0: { fillColor: RED, textColor: [255, 255, 255], fontStyle: 'bold', halign: 'center', cellWidth: 30, fontSize: 9 },
-      1: { halign: 'center', cellWidth: 24, fontSize: 13, fontStyle: 'bold', textColor: [70, 70, 70] },
-      2: { halign: 'center', cellWidth: 16, fontSize: 13, fontStyle: 'bold', textColor: [70, 70, 70] },
+      1: { halign: 'center', cellWidth: 22, fontSize: 13, fontStyle: 'bold', textColor: [70, 70, 70] },
+      2: { halign: 'center', cellWidth: 16, fontSize: 9, fontStyle: 'bold' },
       3: { halign: 'center', cellWidth: 16, fontSize: 13, fontStyle: 'bold', textColor: [70, 70, 70] },
-      4: { halign: 'center', cellWidth: 16, fontSize: 11, fontStyle: 'bold', textColor: RED },
-      5: { halign: 'center', cellWidth: 17, fontSize: 9, fontStyle: 'bold' },
-      6: { halign: 'left', fontSize: 7.5, textColor: [95, 65, 65] },
+      4: { halign: 'center', cellWidth: 16, fontSize: 13, fontStyle: 'bold', textColor: [70, 70, 70] },
+      5: { halign: 'center', cellWidth: 16, fontSize: 11, fontStyle: 'bold', textColor: RED },
+      6: { halign: 'center', cellWidth: 17, fontSize: 9, fontStyle: 'bold' },
+      7: { halign: 'left', fontSize: 7.5, textColor: [95, 65, 65] },
     };
 
     autoTable(doc, {
@@ -358,8 +362,8 @@ export default function MktAtencionTab({ branches, month, isReadOnly = false }: 
         if (data.column.index === negVsIdx) {
           // % neg: verde si bajó (-), rojo si subió (+), gris si = o sin dato.
           data.cell.styles.textColor = t.startsWith('-') ? [16, 150, 80] : t.startsWith('+') ? [220, 30, 40] : [150, 150, 150];
-        } else if (pedVsIdx >= 0 && data.column.index === pedVsIdx) {
-          // pedidos: verde si subió (+), rojo si bajó (-), gris si = o sin dato.
+        } else if ((pedVsIdx >= 0 && data.column.index === pedVsIdx) || data.column.index === cantVsIdx) {
+          // pedidos / reseñas: verde si subió (+), rojo si bajó (-), gris si = o sin dato.
           data.cell.styles.textColor = t.startsWith('+') ? [16, 150, 80] : t.startsWith('-') ? [220, 30, 40] : [150, 150, 150];
         }
       },
@@ -370,7 +374,8 @@ export default function MktAtencionTab({ branches, month, isReadOnly = false }: 
     doc.setFontSize(7);
     doc.setTextColor(130, 130, 130);
     doc.text('% NEG = reseñas negativas (2-1 estrellas) / ' + (conPed ? 'total de pedidos' : 'total de reseñas') + '.   % NEG VS ANT. = cambio en puntos vs la semana anterior (verde = mejoró, rojo = empeoró).', 14, finalY + 6);
-    if (conPed) doc.text('PEDIDOS VS ANT. = cambio en la cantidad de pedidos vs la semana anterior (verde = más pedidos, rojo = menos).', 14, finalY + 10);
+    doc.text('RESEÑAS VS ANT. = cambio en la cantidad de reseñas vs la semana anterior (verde = más reseñas, rojo = menos).', 14, finalY + 10);
+    if (conPed) doc.text('PEDIDOS VS ANT. = cambio en la cantidad de pedidos vs la semana anterior (verde = más pedidos, rojo = menos).', 14, finalY + 14);
   };
 
   // Exporta UNA fuente a PDF.
