@@ -63,6 +63,8 @@ export default function MktAtencionTab({ branches, month, isReadOnly = false }: 
   const [prevNeg, setPrevNeg] = useState<Record<string, number>>({});
   // Pedidos de la semana ANTERIOR por `${fuente}|${branchId}`, para comparar la variación.
   const [prevPed, setPrevPed] = useState<Record<string, number>>({});
+  // Reseñas (cantidad) de la semana ANTERIOR por `${fuente}|${branchId}`.
+  const [prevCant, setPrevCant] = useState<Record<string, number>>({});
   // Filas que existen en la base para la semana actual. Al guardar, una fila que se
   // vació hay que BORRARLA (si no, el upsert la omite y reaparece al recargar).
   const loadedKeysRef = useRef<Set<string>>(new Set());
@@ -70,10 +72,11 @@ export default function MktAtencionTab({ branches, month, isReadOnly = false }: 
   // % negativo (2-1★) de una semana puntual, por fuente|sucursal. Para Pedidos Ya el
   // denominador es "pedidos" (autocompletado desde py_comercial_periodo si aplica); para
   // el resto, el total de reseñas. Se usa para comparar contra la semana anterior.
-  const fetchWeekNegPct = async (w: number): Promise<{ neg: Record<string, number>; ped: Record<string, number> }> => {
+  const fetchWeekNegPct = async (w: number): Promise<{ neg: Record<string, number>; ped: Record<string, number>; cant: Record<string, number> }> => {
     const out: Record<string, number> = {};
     const outPed: Record<string, number> = {};
-    if (w < 1) return { neg: out, ped: outPed };
+    const outCant: Record<string, number> = {};
+    if (w < 1) return { neg: out, ped: outPed, cant: outCant };
     const { data: rows } = await supabase.from('mkt_atencion_cliente').select('*').eq('anio', anio).eq('mes', mes).eq('semana', w);
     const base: Record<string, { bajas: number; cantidad: number; pedidos: number }> = {};
     ((rows as any[]) || []).forEach(r => {
@@ -100,9 +103,10 @@ export default function MktAtencionTab({ branches, month, isReadOnly = false }: 
         const denom = f.conPedidos ? d.pedidos : d.cantidad;
         if (denom > 0) out[key(f.id, b.id)] = (d.bajas / denom) * 100;
         if (f.conPedidos && d.pedidos > 0) outPed[key(f.id, b.id)] = d.pedidos;
+        if (d.cantidad > 0) outCant[key(f.id, b.id)] = d.cantidad;
       });
     });
-    return { neg: out, ped: outPed };
+    return { neg: out, ped: outPed, cant: outCant };
   };
 
   const cargar = async () => {
@@ -110,9 +114,10 @@ export default function MktAtencionTab({ branches, month, isReadOnly = false }: 
     try {
       const mensual = semana === 0; // pestaña "Mensual" = suma de todas las semanas
       // Comparación con la semana anterior (solo en vista semanal, de la semana 2 en adelante).
-      const prevWk = (!mensual && semana >= 2) ? await fetchWeekNegPct(semana - 1) : { neg: {}, ped: {} };
+      const prevWk = (!mensual && semana >= 2) ? await fetchWeekNegPct(semana - 1) : { neg: {}, ped: {}, cant: {} };
       setPrevNeg(prevWk.neg);
       setPrevPed(prevWk.ped);
+      setPrevCant(prevWk.cant);
       let q = supabase.from('mkt_atencion_cliente').select('*').eq('anio', anio).eq('mes', mes);
       if (!mensual) q = q.eq('semana', semana);
       const { data: rows } = await q;
@@ -458,6 +463,10 @@ export default function MktAtencionTab({ branches, month, isReadOnly = false }: 
                 const prevP = prevPed[key(f.id, b.id)];
                 const dPed = (!mensual && semana >= 2 && (r.pedidos || 0) > 0 && prevP !== undefined) ? (r.pedidos || 0) - prevP : null;
                 const dPedPct = (dPed !== null && prevP > 0) ? (dPed / prevP) * 100 : null;
+                // Variación de RESEÑAS (cantidad) vs la semana anterior (más reseñas = mejor → ▲ verde)
+                const prevC = prevCant[key(f.id, b.id)];
+                const dCant = (!mensual && semana >= 2 && (r.cantidad || 0) > 0 && prevC !== undefined) ? (r.cantidad || 0) - prevC : null;
+                const dCantPct = (dCant !== null && prevC > 0) ? (dCant / prevC) * 100 : null;
                 return (
                   <tr key={b.id} className="border-t border-border-dim/25">
                     <td className="p-2.5 text-left font-bold text-text-main whitespace-nowrap">{b.name}</td>
@@ -473,7 +482,17 @@ export default function MktAtencionTab({ branches, month, isReadOnly = false }: 
                       )}
                     </td>}
                     {f.conEstrellas && <>
-                      <td className="p-2.5 text-center"><input type="number" disabled={!editable} className={numInp} value={r.cantidad || ''} onChange={e => set(f.id, b.id, { cantidad: parseInt(e.target.value) || 0 })} /></td>
+                      <td className="p-2.5 text-center">
+                        <input type="number" disabled={!editable} className={numInp} value={r.cantidad || ''} onChange={e => set(f.id, b.id, { cantidad: parseInt(e.target.value) || 0 })} />
+                        {dCant !== null && (
+                          <div
+                            title={`Semana ${semana - 1}: ${prevC} reseñas · ${dCant > 0 ? 'subió' : dCant < 0 ? 'bajó' : 'igual'} ${Math.abs(dCant)}${dCantPct !== null ? ` (${dCant > 0 ? '+' : ''}${dCantPct.toFixed(0)}%)` : ''}`}
+                            className={cn('text-[8px] font-black mt-0.5 leading-tight', dCant > 0 ? 'text-emerald-500' : dCant < 0 ? 'text-red-500' : 'text-text-dim')}>
+                            {dCant > 0 ? '▲' : dCant < 0 ? '▼' : '='} {dCant > 0 ? '+' : ''}{dCant}
+                            <span className="block text-[6px] text-text-dim/70 normal-case tracking-normal">vs sem {semana - 1}</span>
+                          </div>
+                        )}
+                      </td>
                       <td className="p-2.5 text-center"><input type="number" disabled={!editable} className={numInp} value={r.altas || ''} onChange={e => set(f.id, b.id, { altas: parseInt(e.target.value) || 0 })} /></td>
                       <td className="p-2.5 text-center font-mono text-emerald-500 font-bold">{pct(r.altas, r.cantidad)}</td>
                       <td className="p-2.5 text-center"><input type="number" disabled={!editable} className={numInp} value={r.bajas || ''} onChange={e => set(f.id, b.id, { bajas: parseInt(e.target.value) || 0 })} /></td>
