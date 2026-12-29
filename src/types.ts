@@ -88,6 +88,8 @@ export interface SalesData {
   card?: number;
   qr?: number;
   peyaEf?: number; // PEYA Efectivo (pedidos de PedidosYa pagados en efectivo) — medio propio desde 2027
+  pyOrders?: number; // órdenes pagadas por Pedidos Ya (online), por registro
+  peyaEfOrders?: number; // órdenes pagadas por PEYA Efectivo, por registro
   iva?: number;
 }
 

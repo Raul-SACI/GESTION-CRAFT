@@ -293,14 +293,15 @@ export default function SalesView({ branches, selectedBranchId, products, isRead
           const dominantPayment = Object.entries(paymentCounts).sort((a,b) => b[1]-a[1])[0]?.[0] || 'Efectivo';
 
           // Calculate real payment breakdown from tickets
-          let cashSum = 0, cardSum = 0, pySum = 0, peyaEfSum = 0;
+          let cashSum = 0, cardSum = 0, pySum = 0, peyaEfSum = 0, pyOrd = 0, peyaEfOrd = 0;
           tickets.forEach((t: any) => {
             const pm = String(t.payment_method || '').toLowerCase();
             const amount = Number(t.gross_sales || 0);
+            const ord = Number(t.orders || 0);
             // PEYA Efectivo se chequea PRIMERO (contiene "efectivo" pero es su propio medio).
-            if (pm.includes('peya efectivo') || (pm.includes('efectivo') && pm.includes('peya'))) peyaEfSum += amount;
+            if (pm.includes('peya efectivo') || (pm.includes('efectivo') && pm.includes('peya'))) { peyaEfSum += amount; peyaEfOrd += ord; }
             else if (pm.includes('efectivo')) cashSum += amount;
-            else if (pm.includes('pedidos')) pySum += amount;
+            else if (pm.includes('pedidos')) { pySum += amount; pyOrd += ord; }
             else cardSum += amount;
           });
 
@@ -321,6 +322,8 @@ export default function SalesView({ branches, selectedBranchId, products, isRead
             card: cardSum,
             qr: pySum,
             peyaEf: peyaEfSum,
+            pyOrders: pyOrd,
+            peyaEfOrders: peyaEfOrd,
             hora: (() => {
               const hours = tickets
                 .map((t: any) => String(t.hour || '').substring(0, 5))
@@ -806,25 +809,32 @@ export default function SalesView({ branches, selectedBranchId, products, isRead
     return Object.entries(ticketMap).map(([key, tickets]) => {
       const [branchId, date, type] = key.split('|');
       const first = tickets[0];
-      let cashS = 0, cardS = 0, pyS = 0;
+      let cashS = 0, cardS = 0, pyS = 0, peyaEfS = 0;
       tickets.forEach((t: any) => {
         const pm = String(t.payment_method || '');
         const amt = Number(t.gross_sales || 0);
-        if (pm === 'Efectivo') cashS += amt;
+        if (pm === 'PEYA Efectivo') peyaEfS += amt;
+        else if (pm === 'Efectivo') cashS += amt;
         else if (pm === 'Pedidos Ya') pyS += amt;
         else cardS += amt; // Tarjetas/Bancos
       });
       // Órdenes: contar comprobantes ÚNICOS dentro del turno (un comprobante puede venir
       // en varias filas por distintos medios de pago = 1 sola orden). Un duplicado es mismo
       // comprobante en el mismo día/sucursal. Filas sin comprobante: respaldo con campo 'orders'.
-      const compSet = new Set<string>();
-      let ordersFallback = 0;
-      tickets.forEach((t: any) => {
-        const comp = (t.comprobante != null && String(t.comprobante).trim() !== '') ? String(t.comprobante).trim() : null;
-        if (comp) compSet.add(`${t.branch_id}|${t.date}|${comp}`);
-        else ordersFallback += Number(t.orders || 0);
-      });
-      const ordersCount = compSet.size + ordersFallback;
+      const contarOrdenes = (subset: any[]) => {
+        const set = new Set<string>();
+        let fb = 0;
+        subset.forEach((t: any) => {
+          const comp = (t.comprobante != null && String(t.comprobante).trim() !== '') ? String(t.comprobante).trim() : null;
+          if (comp) set.add(`${t.branch_id}|${t.date}|${comp}`);
+          else fb += Number(t.orders || 0);
+        });
+        return set.size + fb;
+      };
+      const ordersCount = contarOrdenes(tickets);
+      const pyOrders = contarOrdenes(tickets.filter((t: any) => String(t.payment_method || '') === 'Pedidos Ya'));
+      const peyaEfOrders = contarOrdenes(tickets.filter((t: any) => String(t.payment_method || '') === 'PEYA Efectivo'));
+      const dom = Math.max(cashS, cardS, pyS, peyaEfS);
       return {
         id: `hf|${key}`,
         branchId, date,
@@ -837,9 +847,10 @@ export default function SalesView({ branches, selectedBranchId, products, isRead
         projection: 0,
         week: `Semana ${first.week_number || 1}`,
         dayName: first.day_name || '',
-        cash: cashS, card: cardS, qr: pyS,
+        cash: cashS, card: cardS, qr: pyS, peyaEf: peyaEfS,
+        pyOrders, peyaEfOrders,
         hora: String(first.hour || '').substring(0, 5),
-        medioCobro: cashS >= cardS && cashS >= pyS ? 'Efectivo' : pyS >= cardS ? 'Pedidos Ya' : 'Tarjetas/Bancos',
+        medioCobro: dom === peyaEfS && peyaEfS > 0 ? 'PEYA Efectivo' : dom === cashS ? 'Efectivo' : dom === pyS ? 'Pedidos Ya' : 'Tarjetas/Bancos',
         productRanking: []
       };
     });
@@ -1013,28 +1024,15 @@ export default function SalesView({ branches, selectedBranchId, products, isRead
       acc.orders += curr.orders;
       acc.covers += curr.covers;
 
-      // Determine payment classification dynamically
-      const normMedio = String(curr.medioCobro || '').toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-      const normType = String(curr.type || '').toLowerCase();
-      
-      // PEYA Efectivo: medio propio. Se evalúa PRIMERO (contiene "efectivo" pero no es caja).
-      const isPeyaEf = (normMedio.includes('peya') || normMedio.includes('pedidos ya')) && normMedio.includes('efectivo');
-      const isEfectivo = !isPeyaEf && (normMedio.includes('efectivo') || normMedio === 'cash');
-      const isPedidosYa = !isPeyaEf && (normMedio.includes('pago online deb') || normMedio.includes('pedidos ya') || normType.includes('pedidos ya') || normMedio.includes('online'));
-
-      if (isPeyaEf) {
-        acc.peyaEf += curr.pesos;
-      } else if (isEfectivo) {
-        acc.cash += curr.pesos;
-      } else if (isPedidosYa) {
-        acc.qr += curr.pesos; // qr column represents 'Pedidos Ya'
-      } else {
-        acc.card += curr.pesos; // card represents Tarjetas/Bancos (all remaining payment forms)
-      }
-
-      if (isPedidosYa) {
-        acc.pedidosYaOrders += curr.orders;
-      }
+      // Desglose REAL por medio de pago (ya calculado por registro desde los tickets).
+      // Antes se clasificaba por el pago DOMINANTE del registro y se volcaba todo el
+      // monto a un solo bucket, lo que subcontaba Efectivo y Pedidos Ya y sobrecargaba
+      // Tarjetas/Bancos. Ahora se suman los montos reales de cada medio.
+      acc.cash += curr.cash || 0;
+      acc.card += curr.card || 0;
+      acc.qr += curr.qr || 0;          // Pedidos Ya (online)
+      acc.peyaEf += curr.peyaEf || 0;  // PEYA Efectivo
+      acc.pedidosYaOrders += curr.pyOrders || 0;
 
       acc.ordersByType[curr.type] += curr.orders;
       if (curr.type === 'Turno Mañana' || curr.type === 'Turno Tarde') {
