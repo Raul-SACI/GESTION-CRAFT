@@ -87,6 +87,7 @@ export interface SalesData {
   cash?: number;
   card?: number;
   qr?: number;
+  peyaEf?: number; // PEYA Efectivo (pedidos de PedidosYa pagados en efectivo) — medio propio desde 2027
   iva?: number;
 }
 

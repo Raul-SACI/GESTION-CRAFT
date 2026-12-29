@@ -293,11 +293,13 @@ export default function SalesView({ branches, selectedBranchId, products, isRead
           const dominantPayment = Object.entries(paymentCounts).sort((a,b) => b[1]-a[1])[0]?.[0] || 'Efectivo';
 
           // Calculate real payment breakdown from tickets
-          let cashSum = 0, cardSum = 0, pySum = 0;
+          let cashSum = 0, cardSum = 0, pySum = 0, peyaEfSum = 0;
           tickets.forEach((t: any) => {
             const pm = String(t.payment_method || '').toLowerCase();
             const amount = Number(t.gross_sales || 0);
-            if (pm.includes('efectivo')) cashSum += amount;
+            // PEYA Efectivo se chequea PRIMERO (contiene "efectivo" pero es su propio medio).
+            if (pm.includes('peya efectivo') || (pm.includes('efectivo') && pm.includes('peya'))) peyaEfSum += amount;
+            else if (pm.includes('efectivo')) cashSum += amount;
             else if (pm.includes('pedidos')) pySum += amount;
             else cardSum += amount;
           });
@@ -318,6 +320,7 @@ export default function SalesView({ branches, selectedBranchId, products, isRead
             cash: cashSum,
             card: cardSum,
             qr: pySum,
+            peyaEf: peyaEfSum,
             hora: (() => {
               const hours = tickets
                 .map((t: any) => String(t.hour || '').substring(0, 5))
@@ -346,7 +349,7 @@ export default function SalesView({ branches, selectedBranchId, products, isRead
           projection: Number(s.projection || 0),
           week: s.week || calculateWeekFromDate(s.date),
           dayName: s.day_name || new Date(s.date).toLocaleDateString('es-ES', { weekday: 'short', timeZone: 'UTC' }),
-          cash: Number(s.cash || 0), card: Number(s.card || 0), qr: Number(s.qr || 0),
+          cash: Number(s.cash || 0), card: Number(s.card || 0), qr: Number(s.qr || 0), peyaEf: Number(s.peya_ef || 0),
           iva: Number(s.iva || 0),
           hora: '—', medioCobro: '—', productRanking: []
         })));
@@ -363,7 +366,7 @@ export default function SalesView({ branches, selectedBranchId, products, isRead
           projection: Number(s.projection || 0),
           week: s.week || calculateWeekFromDate(s.date),
           dayName: s.day_name || new Date(s.date).toLocaleDateString('es-ES', { weekday: 'short', timeZone: 'UTC' }),
-          cash: Number(s.cash || 0), card: Number(s.card || 0), qr: Number(s.qr || 0),
+          cash: Number(s.cash || 0), card: Number(s.card || 0), qr: Number(s.qr || 0), peyaEf: Number(s.peya_ef || 0),
           iva: Number(s.iva || 0),
           hora: '—', medioCobro: '—', productRanking: []
         })));
@@ -744,7 +747,7 @@ export default function SalesView({ branches, selectedBranchId, products, isRead
     }
   };
 
-  const [chartMetric, setChartMetric] = useState<'net' | 'gross' | 'cash' | 'card' | 'qr'>('net');
+  const [chartMetric, setChartMetric] = useState<'net' | 'gross' | 'cash' | 'card' | 'qr' | 'peyaef'>('net');
 
   // Hourly analysis state
   const [hourFrom, setHourFrom] = useState<string>('00:00');
@@ -987,6 +990,7 @@ export default function SalesView({ branches, selectedBranchId, products, isRead
       cash: 0,
       card: 0,
       qr: 0,
+      peyaEf: 0,
       pedidosYaOrders: 0,
       ordersByType: {
         'Turno Mañana': 0,
@@ -1013,10 +1017,14 @@ export default function SalesView({ branches, selectedBranchId, products, isRead
       const normMedio = String(curr.medioCobro || '').toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
       const normType = String(curr.type || '').toLowerCase();
       
-      const isEfectivo = normMedio.includes('efectivo') || normMedio === 'cash';
-      const isPedidosYa = normMedio.includes('pago online deb') || normMedio.includes('pedidos ya') || normType.includes('pedidos ya') || normMedio.includes('online');
-      
-      if (isEfectivo) {
+      // PEYA Efectivo: medio propio. Se evalúa PRIMERO (contiene "efectivo" pero no es caja).
+      const isPeyaEf = (normMedio.includes('peya') || normMedio.includes('pedidos ya')) && normMedio.includes('efectivo');
+      const isEfectivo = !isPeyaEf && (normMedio.includes('efectivo') || normMedio === 'cash');
+      const isPedidosYa = !isPeyaEf && (normMedio.includes('pago online deb') || normMedio.includes('pedidos ya') || normType.includes('pedidos ya') || normMedio.includes('online'));
+
+      if (isPeyaEf) {
+        acc.peyaEf += curr.pesos;
+      } else if (isEfectivo) {
         acc.cash += curr.pesos;
       } else if (isPedidosYa) {
         acc.qr += curr.pesos; // qr column represents 'Pedidos Ya'
@@ -1069,12 +1077,13 @@ export default function SalesView({ branches, selectedBranchId, products, isRead
   }, [groupedDailySales, filterYear, filterMonth]);
 
   const paymentPercentages = useMemo(() => {
-    const totalPayments = totals.cash + totals.card + totals.qr;
-    if (totalPayments === 0) return { cash: 0, card: 0, qr: 0 };
+    const totalPayments = totals.cash + totals.card + totals.qr + totals.peyaEf;
+    if (totalPayments === 0) return { cash: 0, card: 0, qr: 0, peyaEf: 0 };
     return {
       cash: (totals.cash / totalPayments) * 100,
       card: (totals.card / totalPayments) * 100,
-      qr: (totals.qr / totalPayments) * 100
+      qr: (totals.qr / totalPayments) * 100,
+      peyaEf: (totals.peyaEf / totalPayments) * 100
     };
   }, [totals]);
 
@@ -1093,6 +1102,7 @@ export default function SalesView({ branches, selectedBranchId, products, isRead
                 : chartMetric === 'gross' ? r.pesos
                 : chartMetric === 'cash' ? r.cash
                 : chartMetric === 'card' ? r.card
+                : chartMetric === 'peyaef' ? (r.peyaEf || 0)
                 : r.qr;
       if (target) dataMap[target] += val;
     });
@@ -1110,6 +1120,7 @@ export default function SalesView({ branches, selectedBranchId, products, isRead
                 : chartMetric === 'gross' ? r.pesos
                 : chartMetric === 'cash' ? r.cash
                 : chartMetric === 'card' ? r.card
+                : chartMetric === 'peyaef' ? (r.peyaEf || 0)
                 : r.qr;
       weekMap[week] = (weekMap[week] || 0) + val;
     });
@@ -1225,6 +1236,9 @@ export default function SalesView({ branches, selectedBranchId, products, isRead
     };
     const normalizePayment = (c: string): string => {
       const u = c.toUpperCase().trim();
+      // PEYA EFECTIVO: medio propio (PedidosYa pagado en efectivo). Se chequea ANTES que
+      // EFECTIVO y que PEDIDOS YA para que no caiga en ninguno de esos dos.
+      if (u.includes('EFECTIVO') && (u.includes('PEYA') || u.includes('PEDIDOS YA') || u.includes('PED YA') || u.includes('PEDIDOSYA'))) return 'PEYA Efectivo';
       // EFECTIVO
       if (u === 'EFECTIVO' || u === 'CASH' || u.startsWith('EFECTIVO')) return 'Efectivo';
       // PEDIDOS YA - todos los variantes del agregador
@@ -2410,7 +2424,7 @@ export default function SalesView({ branches, selectedBranchId, products, isRead
       )}
 
       {/* Stats Summary - New Layout according to mappings */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
         {/* Row 1: Payment Methods */}
         <div className="bg-bg-sidebar border border-emerald-500/20 p-5 rounded group hover:border-emerald-500/50 transition-all flex flex-col justify-between">
           <div>
@@ -2460,6 +2474,23 @@ export default function SalesView({ branches, selectedBranchId, products, isRead
             </div>
             <div className="h-1 bg-white/5 rounded-full overflow-hidden">
                <div className="h-full bg-red-500 transition-all duration-1000" style={{ width: `${paymentPercentages.qr}%` }} />
+            </div>
+          </div>
+        </div>
+        <div className="bg-bg-sidebar border border-purple-500/20 p-5 rounded group hover:border-purple-500/50 transition-all flex flex-col justify-between">
+          <div>
+            <p className="text-[9px] font-black uppercase tracking-[0.2em] mb-2 text-purple-500">Venta Total PEYA Efectivo</p>
+            <p className="text-xl font-mono font-black text-text-main italic">
+              ${totals.peyaEf.toLocaleString()}
+            </p>
+          </div>
+          <div className="mt-4 pt-4 border-t border-border-dim">
+            <div className="flex justify-between items-center mb-1">
+              <span className="text-[8px] font-black uppercase text-text-dim">Porcentaje</span>
+              <span className="text-[10px] font-mono font-black text-purple-500">{paymentPercentages.peyaEf.toFixed(1)}%</span>
+            </div>
+            <div className="h-1 bg-white/5 rounded-full overflow-hidden">
+               <div className="h-full bg-purple-500 transition-all duration-1000" style={{ width: `${paymentPercentages.peyaEf}%` }} />
             </div>
           </div>
         </div>
@@ -2554,7 +2585,8 @@ export default function SalesView({ branches, selectedBranchId, products, isRead
               { id: 'gross', label: 'Ventas Brutas', color: 'brand' },
               { id: 'cash', label: 'Efectivo', color: 'emerald' },
               { id: 'card', label: 'Tarjetas/Bancos', color: 'blue' },
-              { id: 'qr', label: 'Pedidos Ya', color: 'indigo' }
+              { id: 'qr', label: 'Pedidos Ya', color: 'indigo' },
+              { id: 'peyaef', label: 'PEYA Efectivo', color: 'purple' }
             ].map((m) => (
               <button
                 key={m.id}
@@ -2606,7 +2638,7 @@ export default function SalesView({ branches, selectedBranchId, products, isRead
                       itemStyle={{ color: '#fff', fontSize: '12px', fontWeight: 'bold' }}
                       labelStyle={{ color: '#aaa', fontSize: '10px', marginBottom: '4px', textTransform: 'uppercase', letterSpacing: '0.05em' }}
                       formatter={(val: number) => {
-                        const labels: Record<string,string> = { net: 'Ventas Netas', gross: 'Ventas Brutas', cash: 'Efectivo', card: 'Tarjetas/Bancos', qr: 'Pedidos Ya' };
+                        const labels: Record<string,string> = { net: 'Ventas Netas', gross: 'Ventas Brutas', cash: 'Efectivo', card: 'Tarjetas/Bancos', qr: 'Pedidos Ya', peyaef: 'PEYA Efectivo' };
                         return [`$${val.toLocaleString()}`, labels[chartMetric] || chartMetric];
                       }}
                      />
@@ -2619,6 +2651,7 @@ export default function SalesView({ branches, selectedBranchId, products, isRead
                               chartMetric === 'gross' ? '#f59e0b' :
                               chartMetric === 'cash' ? '#10b981' :
                               chartMetric === 'card' ? '#3b82f6' :
+                              chartMetric === 'peyaef' ? '#a855f7' :
                               '#ef4444'
                             } 
                           />
@@ -2662,7 +2695,7 @@ export default function SalesView({ branches, selectedBranchId, products, isRead
                       itemStyle={{ color: '#fff', fontSize: '12px', fontWeight: 'bold' }}
                       labelStyle={{ color: '#aaa', fontSize: '10px', marginBottom: '4px', textTransform: 'uppercase', letterSpacing: '0.05em' }}
                       formatter={(val: number) => {
-                        const labels: Record<string,string> = { net: 'Ventas Netas', gross: 'Ventas Brutas', cash: 'Efectivo', card: 'Tarjetas/Bancos', qr: 'Pedidos Ya' };
+                        const labels: Record<string,string> = { net: 'Ventas Netas', gross: 'Ventas Brutas', cash: 'Efectivo', card: 'Tarjetas/Bancos', qr: 'Pedidos Ya', peyaef: 'PEYA Efectivo' };
                         return [`$${val.toLocaleString()}`, labels[chartMetric] || chartMetric];
                       }}
                      />
@@ -2671,6 +2704,7 @@ export default function SalesView({ branches, selectedBranchId, products, isRead
                         chartMetric === 'gross' ? '#f59e0b' :
                         chartMetric === 'cash' ? '#10b981' :
                         chartMetric === 'card' ? '#3b82f6' :
+                        chartMetric === 'peyaef' ? '#a855f7' :
                         '#ef4444'
                      } />
                   </BarChart>
