@@ -188,13 +188,16 @@ function diaDeFecha(f: any): number {
   return isNaN(d.getTime()) ? 0 : d.getUTCDate();
 }
 
-export interface InformativoSaldo { medio: string; pendiente: number; }
+export interface InformativoSaldo { medio: string; inicial: number; movimiento: number; final: number; }
+export interface CuentaVista { cod: string; desc: string; clase: Clase; destino: string; nat: Nat; override: boolean; }
+export type Overrides = Record<string, { clase: Clase; destino: string; nat: Nat }>;
 export interface ResultadoTango {
   monthData: MonthData;
   saldosCanal: { canal: string; inicial: number; movimiento: number; final: number }[];
   informativos: InformativoSaldo[];
   sinClasificar: number;
   sinMapear: { cod: string; desc: string }[];
+  cuentas: CuentaVista[];
   asientos: number;
 }
 
@@ -216,7 +219,11 @@ export function construirFlujoTango(
   rows: TangoRow[],
   saldosIniciales: Record<string, number>,
   month: string,
+  opts?: { saldosInfoIniciales?: Record<string, number>; overrides?: Overrides },
 ): ResultadoTango {
+  const saldosInfoIniciales = opts?.saldosInfoIniciales || {};
+  const overrides = opts?.overrides || {};
+
   // Agrupar por asiento
   const asientos: Record<string, TangoRow[]> = {};
   for (const r of rows) {
@@ -227,12 +234,22 @@ export function construirFlujoTango(
 
   const secAcc: SecAcc = {};
   const canalMov: Record<string, number> = {};
-  const informativoMov: Record<string, number> = {}; // deuda pendiente (tarjeta/cheques)
+  const informativoMov: Record<string, number> = {}; // variación del mes (tarjeta/cheques)
   const sinMapearSet = new Map<string, string>();
+  const cuentasSet = new Map<string, CuentaVista>();
   const diasSet = new Set<number>();
   let sinClasificar = 0;
 
-  const clasifDe = (r: TangoRow) => clasificarCuenta(r.COD_CTA, r.DESC_CTA);
+  // Clasificación de cada cuenta: primero el override de Contaduría, luego el mapeo base.
+  const clasifDe = (r: TangoRow): Clasif => {
+    const cod = String(r.COD_CTA == null ? '' : r.COD_CTA).trim();
+    const ov = overrides[cod];
+    const c: Clasif = ov ? { clase: ov.clase, destino: ov.destino, nat: ov.nat } : clasificarCuenta(r.COD_CTA, r.DESC_CTA);
+    if (cod && !cuentasSet.has(cod)) {
+      cuentasSet.set(cod, { cod, desc: String(r.DESC_CTA ?? '').trim(), clase: c.clase, destino: c.destino, nat: c.nat, override: !!ov });
+    }
+    return c;
+  };
   const netoDe = (r: TangoRow) => num(r.DEBE) - num(r.HABER);
 
   for (const ls of Object.values(asientos)) {
@@ -356,9 +373,19 @@ export function construirFlujoTango(
     const movimiento = canalMov[cn] || 0;
     return { canal: cn, inicial, movimiento, final: inicial + movimiento };
   });
-  const informativos: InformativoSaldo[] = Object.entries(informativoMov)
-    .map(([medio, pendiente]) => ({ medio, pendiente }))
-    .filter(i => Math.abs(i.pendiente) > 0.001);
+  // Informativos: incluir también los que solo tienen saldo inicial (sin movimiento este mes).
+  const mediosInfo = new Set<string>([...Object.keys(informativoMov), ...Object.keys(saldosInfoIniciales)]);
+  const informativos: InformativoSaldo[] = Array.from(mediosInfo)
+    .map(medio => {
+      const inicial = saldosInfoIniciales[medio] || 0;
+      const movimiento = informativoMov[medio] || 0;
+      return { medio, inicial, movimiento, final: inicial + movimiento };
+    })
+    .filter(i => Math.abs(i.inicial) > 0.001 || Math.abs(i.movimiento) > 0.001)
+    .sort((a, b) => a.medio.localeCompare(b.medio));
+
+  const cuentas = Array.from(cuentasSet.values())
+    .sort((a, b) => a.cod.localeCompare(b.cod));
 
   return {
     monthData,
@@ -366,6 +393,7 @@ export function construirFlujoTango(
     informativos,
     sinClasificar,
     sinMapear: Array.from(sinMapearSet, ([cod, desc]) => ({ cod, desc })),
+    cuentas,
     asientos: Object.keys(asientos).length,
   };
 }
