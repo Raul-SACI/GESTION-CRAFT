@@ -11,6 +11,7 @@ import {
   ResponsiveContainer, LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ComposedChart
 } from 'recharts';
 import * as XLSX from 'xlsx';
+import { construirFlujoTango } from '../lib/tangoFlujo';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { cn } from '@/src/lib/utils';
@@ -484,6 +485,99 @@ export default function MonthlyCashFlowView({ isReadOnly }: { isReadOnly?: boole
     e.target.value = '';
   };
 
+  // ===== Importar diario de asientos de TANGO (flujo automático) =====
+  // Lee el reporte "detalle de comprobantes de tesorería", clasifica cada cuenta
+  // automáticamente (ver lib/tangoFlujo) y arma el MonthData. Encadena el saldo inicial
+  // por canal desde el saldo final del mes anterior (si ya fue importado).
+  const handleImportTango = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (isReadOnly) { alert('Tu rol tiene acceso de SOLO LECTURA.'); return; }
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setImporting(true);
+    try {
+      const buf = await file.arrayBuffer();
+      const wb = XLSX.read(buf, { type: 'array' });
+      const ws = wb.Sheets[wb.SheetNames[0]];
+      const rows: any[] = XLSX.utils.sheet_to_json(ws, { defval: '' });
+      if (!rows.length || !('COD_CTA' in rows[0])) {
+        alert('No reconozco este archivo como el diario de TANGO.\nTiene que tener columnas N_INTERNO, FECHA, COD_CTA, DEBE, HABER…');
+        setImporting(false); e.target.value = ''; return;
+      }
+
+      // Detectar el mes a partir de la FECHA (serial de Excel) más frecuente
+      const fechas = rows.map(r => r.FECHA).filter((x: any) => typeof x === 'number') as number[];
+      let sugerido = `${importYear}-${String(importMonth).padStart(2, '0')}`;
+      if (fechas.length) {
+        const mid = fechas.sort((a, b) => a - b)[Math.floor(fechas.length / 2)];
+        const d = new Date(Math.round((mid - 25569) * 86400 * 1000));
+        sugerido = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+      }
+      const mesInput = window.prompt(
+        '¿A qué mes corresponde este diario de TANGO?\n\nFormato AAAA-MM (año-mes). Ej: 2026-11.',
+        sugerido
+      );
+      if (!mesInput) { setImporting(false); e.target.value = ''; return; }
+      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(mesInput.trim())) {
+        alert('Mes inválido. Usá el formato AAAA-MM, por ejemplo 2026-11.');
+        setImporting(false); e.target.value = ''; return;
+      }
+      const month = mesInput.trim();
+
+      // Encadenar saldo inicial por canal desde el saldo final del mes anterior
+      const [yy, mm] = month.split('-').map(Number);
+      const pm = mm === 1 ? `${yy - 1}-12` : `${yy}-${String(mm - 1).padStart(2, '0')}`;
+      const saldosIni: Record<string, number> = {};
+      const { data: prow } = await supabase.from('monthly_cashflow').select('data').eq('month', pm).maybeSingle();
+      const prevTango = (prow?.data as any)?._tango;
+      if (prevTango?.saldosCanal) prevTango.saldosCanal.forEach((s: any) => { saldosIni[s.canal] = s.final; });
+
+      const res = construirFlujoTango(rows, saldosIni, month);
+      const yaExiste = months.includes(month);
+      const msg =
+        `Diario TANGO → ${monthLabel(month)}\n\n` +
+        `Asientos procesados: ${res.asientos}\n` +
+        `Total Ingresos: ${fmt(res.monthData.resumenTotales['total ingresos'])}\n` +
+        `Total Egresos: ${fmt(res.monthData.resumenTotales['total egresos'])}\n` +
+        `Neto: ${fmt(res.monthData.resumenTotales['neto'])}\n` +
+        (res.sinClasificar > 0 ? `Sin clasificar: ${fmt(res.sinClasificar)}\n` : '') +
+        (res.sinMapear.length ? `⚠️ Cuentas sin mapear: ${res.sinMapear.length}\n` : '') +
+        `\nSALDO FINAL calculado (controlar contra TANGO):\n` +
+        res.saldosCanal.map((s: any) => `  ${s.canal}: ${fmt(s.final)}`).join('\n') +
+        `\n\n` +
+        (Object.keys(saldosIni).length
+          ? 'Saldos iniciales encadenados del mes anterior.'
+          : '⚠️ No hay mes anterior importado: los saldos iniciales arrancan en 0 (ajustalos luego).') +
+        `\n\n` +
+        (yaExiste ? `⚠️ Ya existe ${monthLabel(month)}. Se REEMPLAZARÁ.` : `Se creará ${monthLabel(month)}.`) +
+        `\n\n¿Confirmás?`;
+      if (!window.confirm(msg)) { setImporting(false); e.target.value = ''; return; }
+
+      const dataToSave: any = {
+        ...res.monthData,
+        _tango: {
+          saldosCanal: res.saldosCanal,
+          informativos: res.informativos,
+          sinClasificar: res.sinClasificar,
+          sinMapear: res.sinMapear,
+        },
+      };
+      const { error } = await supabase.from('monthly_cashflow').upsert({
+        id: month, month, data: dataToSave, imported_at: new Date().toISOString(),
+      }, { onConflict: 'month' });
+      if (error) throw error;
+
+      await loadMonths();
+      setSelectedMonth(month);
+      setData(res.monthData);
+      alert(`✅ Diario de ${monthLabel(month)} importado.\nRevisá el control de saldos contra los saldos reales de TANGO.`);
+    } catch (err: any) {
+      console.error('Error importando TANGO:', err);
+      alert('Error al importar el diario TANGO: ' + (err.message || err));
+    }
+    setImporting(false);
+    e.target.value = '';
+  };
+
   // ===== Plantilla modelo para cargar los meses que faltan =====
   // Se arma con la MISMA estructura que espera handleImport. Si ya hay un mes cargado,
   // se copian sus secciones y cuentas (con los importes vacíos) para no tener que
@@ -688,6 +782,11 @@ export default function MonthlyCashFlowView({ isReadOnly }: { isReadOnly?: boole
             title="Descargar una plantilla Excel vacía con el formato que espera el importador">
             <Download size={14} /> Plantilla
           </button>
+          <label className={cn("flex items-center gap-2 bg-bg-card border border-border-dim text-text-main px-3 py-2 rounded text-[10px] font-black uppercase tracking-widest cursor-pointer hover:border-emerald-500 hover:text-emerald-500 transition-all", importing && "opacity-50 pointer-events-none")}
+            title="Importar el diario de asientos de TANGO (flujo automático). Clasifica cada cuenta y arma el flujo solo.">
+            {importing ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />} Importar TANGO
+            <input type="file" accept=".xlsx,.xls" className="hidden" onChange={handleImportTango} disabled={importing || isReadOnly} />
+          </label>
           <label className={cn("flex items-center gap-2 bg-brand-500 text-white px-4 py-2 rounded text-[10px] font-black uppercase tracking-widest cursor-pointer hover:bg-brand-600 transition-all", importing && "opacity-50 pointer-events-none")}>
             {importing ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />} Importar Excel
             <input type="file" accept=".xlsx,.xls" className="hidden" onChange={handleImport} disabled={importing || isReadOnly} />
