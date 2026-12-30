@@ -6,7 +6,7 @@
  */
 import React, { useState, useEffect } from 'react';
 import { motion } from 'motion/react';
-import { BarChart3, Upload, Download, Loader2, ArrowUpRight, ArrowDownRight, Calendar, Trash2, ChevronDown, ChevronRight, TrendingUp, LayoutDashboard, AlertTriangle, Target } from 'lucide-react';
+import { BarChart3, Upload, Download, Loader2, ArrowUpRight, ArrowDownRight, Calendar, Trash2, ChevronDown, ChevronRight, TrendingUp, LayoutDashboard, AlertTriangle, Target, SlidersHorizontal, RotateCcw } from 'lucide-react';
 import {
   ResponsiveContainer, LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ComposedChart
 } from 'recharts';
@@ -277,7 +277,10 @@ export default function MonthlyCashFlowView({ isReadOnly }: { isReadOnly?: boole
   const [data, setData] = useState<MonthData | null>(null);
   const [prevData, setPrevData] = useState<MonthData | null>(null); // mes anterior, para la variación %
   const [openSections, setOpenSections] = useState<Record<string, boolean>>({});
-  const [activeTab, setActiveTab] = useState<'resumen' | 'analisis' | 'control'>('resumen');
+  const [activeTab, setActiveTab] = useState<'resumen' | 'analisis' | 'control' | 'mapeo'>('resumen');
+  const [mapeoOverrides, setMapeoOverrides] = useState<Record<string, { clase: string; destino: string; nat: string }>>({});
+  const [mapeoSearch, setMapeoSearch] = useState('');
+  const [savingMapeo, setSavingMapeo] = useState(false);
   const [saldoIniEdit, setSaldoIniEdit] = useState<Record<string, string>>({});
   const [saldoRealEdit, setSaldoRealEdit] = useState<Record<string, string>>({});
   const [saldoInfoIniEdit, setSaldoInfoIniEdit] = useState<Record<string, string>>({});
@@ -344,6 +347,30 @@ export default function MonthlyCashFlowView({ isReadOnly }: { isReadOnly?: boole
       alert('Error al guardar: ' + (err.message || err));
     }
     setSavingSaldos(false);
+  };
+
+  // Cargar los overrides de mapeo guardados por Contaduría (una vez).
+  useEffect(() => {
+    (async () => {
+      const { data: mrow } = await supabase.from('tes_config').select('value').eq('key', 'tango_mapeo').maybeSingle();
+      const ov = (mrow?.value as any)?.overrides;
+      if (ov && typeof ov === 'object') setMapeoOverrides(ov);
+    })().catch(() => {});
+  }, []);
+
+  const guardarMapeo = async () => {
+    if (isReadOnly) { alert('Tu rol tiene acceso de SOLO LECTURA.'); return; }
+    setSavingMapeo(true);
+    try {
+      const { error } = await supabase.from('tes_config').upsert(
+        { key: 'tango_mapeo', value: { overrides: mapeoOverrides }, updated_at: new Date().toISOString() },
+        { onConflict: 'key' });
+      if (error) throw error;
+      alert('Mapeo guardado. Volvé a importar el mes para aplicar los cambios al flujo.');
+    } catch (err: any) {
+      alert('Error al guardar el mapeo: ' + (err.message || err));
+    }
+    setSavingMapeo(false);
   };
 
   const loadAllData = async () => {
@@ -890,6 +917,13 @@ export default function MonthlyCashFlowView({ isReadOnly }: { isReadOnly?: boole
                 <Target size={13} /> Control TANGO
               </button>
             )}
+            {(data as any)?._tango?.cuentas && (
+              <button onClick={() => setActiveTab('mapeo')}
+                className={cn("flex items-center gap-1.5 px-4 py-2 rounded text-[10px] font-black uppercase tracking-widest transition-all",
+                  activeTab === 'mapeo' ? "bg-brand-500 text-white" : "text-text-dim hover:text-text-main")}>
+                <SlidersHorizontal size={13} /> Mapeo
+              </button>
+            )}
           </div>
 
           {activeTab === 'resumen' && (<>
@@ -1184,6 +1218,101 @@ export default function MonthlyCashFlowView({ isReadOnly }: { isReadOnly?: boole
                     )}
                   </div>
                 )}
+              </div>
+            );
+          })()}
+
+          {activeTab === 'mapeo' && (data as any)?._tango?.cuentas && (() => {
+            const cuentas = ((data as any)._tango.cuentas || []) as any[];
+            // Unir cuentas vistas con overrides guardados que no estén en este mes
+            const porCod = new Map<string, any>();
+            cuentas.forEach(c => porCod.set(c.cod, c));
+            Object.keys(mapeoOverrides).forEach(cod => {
+              if (!porCod.has(cod)) porCod.set(cod, { cod, desc: '(cuenta no vista este mes)', ...mapeoOverrides[cod], override: true });
+            });
+            const q = mapeoSearch.trim().toLowerCase();
+            const lista = Array.from(porCod.values())
+              .filter(c => !q || c.cod.toLowerCase().includes(q) || String(c.desc).toLowerCase().includes(q))
+              .sort((a, b) => a.cod.localeCompare(b.cod));
+            const efectivo = (c: any) => mapeoOverrides[c.cod] || { clase: c.clase, destino: c.destino, nat: c.nat };
+            const setOv = (cod: string, patch: any) => {
+              const base = mapeoOverrides[cod] || (() => { const c = porCod.get(cod); return { clase: c.clase, destino: c.destino, nat: c.nat }; })();
+              setMapeoOverrides(p => ({ ...p, [cod]: { ...base, ...patch } }));
+            };
+            const quitarOv = (cod: string) => setMapeoOverrides(p => { const n = { ...p }; delete n[cod]; return n; });
+            const CLASES = ['CANAL', 'INFO', 'RUBRO', 'IGNORAR'];
+            const NATS = ['OP-ING', 'OP-EGR', 'NOOP-ING', 'INV', 'FIN', ''];
+            const nOverrides = Object.keys(mapeoOverrides).length;
+            return (
+              <div className="bg-bg-sidebar border border-border-dim rounded-xl overflow-hidden">
+                <div className="px-4 py-3 border-b border-border-dim flex items-center justify-between flex-wrap gap-2">
+                  <div className="flex items-center gap-2">
+                    <SlidersHorizontal size={15} className="text-brand-500" />
+                    <h3 className="text-[12px] font-black uppercase tracking-widest text-text-main">Mapeo de Cuentas {nOverrides > 0 && <span className="text-brand-500">({nOverrides} reclasificadas)</span>}</h3>
+                  </div>
+                  <button onClick={guardarMapeo} disabled={savingMapeo || isReadOnly}
+                    className={cn("flex items-center gap-1.5 bg-brand-500 text-white px-3 py-1.5 rounded text-[10px] font-black uppercase tracking-widest hover:bg-brand-600 transition-all", (savingMapeo || isReadOnly) && "opacity-50 pointer-events-none")}>
+                    {savingMapeo ? <Loader2 size={13} className="animate-spin" /> : null} Guardar mapeo
+                  </button>
+                </div>
+                <p className="px-4 pt-3 text-[10px] text-text-dim font-bold leading-relaxed">
+                  Cómo imputa cada cuenta contable al flujo. Cambiá la <b>clasificación</b>, el <b>destino</b> (nombre del rubro/medio)
+                  o la <b>naturaleza</b> si el automático se equivoca. Después de guardar, <b>volvé a importar el mes</b> para aplicar.
+                </p>
+                <div className="px-4 pt-3">
+                  <input type="text" value={mapeoSearch} onChange={e => setMapeoSearch(e.target.value)}
+                    placeholder="Buscar por código o descripción…"
+                    className="w-full sm:w-80 bg-bg-card border border-border-dim rounded px-3 py-2 text-[11px] text-text-main focus:border-brand-500 outline-none" />
+                </div>
+                <div className="overflow-x-auto p-4">
+                  <table className="w-full text-[11px]">
+                    <thead>
+                      <tr className="text-text-dim uppercase tracking-wider text-[9px] font-black border-b border-border-dim">
+                        <th className="text-left py-2 pr-2">Código</th>
+                        <th className="text-left py-2 px-2">Descripción (TANGO)</th>
+                        <th className="text-left py-2 px-2">Clasificación</th>
+                        <th className="text-left py-2 px-2">Destino (rubro / medio)</th>
+                        <th className="text-left py-2 px-2">Naturaleza</th>
+                        <th className="py-2 pl-2"></th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {lista.map(c => {
+                        const ef = efectivo(c);
+                        const tieneOv = !!mapeoOverrides[c.cod];
+                        return (
+                          <tr key={c.cod} className={cn("border-b border-border-dim/40", tieneOv && "bg-brand-500/5")}>
+                            <td className="py-1.5 pr-2 font-mono font-bold text-text-main whitespace-nowrap">{c.cod}{tieneOv && <span className="ml-1 text-brand-500" title="Reclasificada">●</span>}</td>
+                            <td className="py-1.5 px-2 text-text-dim">{c.desc}</td>
+                            <td className="py-1 px-2">
+                              <select disabled={isReadOnly} value={ef.clase} onChange={e => setOv(c.cod, { clase: e.target.value })}
+                                className="bg-bg-card border border-border-dim rounded px-1.5 py-1 text-text-main focus:border-brand-500 outline-none">
+                                {CLASES.map(x => <option key={x} value={x}>{x}</option>)}
+                              </select>
+                            </td>
+                            <td className="py-1 px-2">
+                              <input type="text" disabled={isReadOnly} value={ef.destino} onChange={e => setOv(c.cod, { destino: e.target.value })}
+                                className="w-48 bg-bg-card border border-border-dim rounded px-2 py-1 text-text-main focus:border-brand-500 outline-none" />
+                            </td>
+                            <td className="py-1 px-2">
+                              <select disabled={isReadOnly} value={ef.nat} onChange={e => setOv(c.cod, { nat: e.target.value })}
+                                className="bg-bg-card border border-border-dim rounded px-1.5 py-1 text-text-main focus:border-brand-500 outline-none">
+                                {NATS.map(x => <option key={x} value={x}>{x || '—'}</option>)}
+                              </select>
+                            </td>
+                            <td className="py-1 pl-2 text-right">
+                              {tieneOv && !isReadOnly && (
+                                <button onClick={() => quitarOv(c.cod)} title="Revertir al automático"
+                                  className="text-text-dim hover:text-red-500 transition-colors"><RotateCcw size={13} /></button>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                  {lista.length === 0 && <p className="text-center text-[11px] text-text-dim py-6">Sin resultados.</p>}
+                </div>
               </div>
             );
           })()}
