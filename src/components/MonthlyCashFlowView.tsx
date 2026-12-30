@@ -277,7 +277,10 @@ export default function MonthlyCashFlowView({ isReadOnly }: { isReadOnly?: boole
   const [data, setData] = useState<MonthData | null>(null);
   const [prevData, setPrevData] = useState<MonthData | null>(null); // mes anterior, para la variación %
   const [openSections, setOpenSections] = useState<Record<string, boolean>>({});
-  const [activeTab, setActiveTab] = useState<'resumen' | 'analisis'>('resumen');
+  const [activeTab, setActiveTab] = useState<'resumen' | 'analisis' | 'control'>('resumen');
+  const [saldoIniEdit, setSaldoIniEdit] = useState<Record<string, string>>({});
+  const [saldoRealEdit, setSaldoRealEdit] = useState<Record<string, string>>({});
+  const [savingSaldos, setSavingSaldos] = useState(false);
   const [allData, setAllData] = useState<MonthData[]>([]); // todos los meses, para comparar
   // Mes/año a usar al importar (selector previo)
   const now = new Date();
@@ -287,6 +290,53 @@ export default function MonthlyCashFlowView({ isReadOnly }: { isReadOnly?: boole
   useEffect(() => { loadMonths(); }, []);
   useEffect(() => { if (selectedMonth) loadMonth(selectedMonth); }, [selectedMonth]);
   useEffect(() => { if (activeTab === 'analisis') loadAllData(); }, [activeTab, months.join(',')]);
+
+  // Sincronizar los inputs del control de saldos cuando cambia el mes cargado.
+  useEffect(() => {
+    const t = (data as any)?._tango;
+    if (!t) { setSaldoIniEdit({}); setSaldoRealEdit({}); if (activeTab === 'control') setActiveTab('resumen'); return; }
+    const ini: Record<string, string> = {};
+    (t.saldosCanal || []).forEach((s: any) => { ini[s.canal] = String(s.inicial ?? 0); });
+    const real: Record<string, string> = {};
+    Object.entries(t.saldosReales || {}).forEach(([k, v]) => { real[k] = String(v); });
+    setSaldoIniEdit(ini);
+    setSaldoRealEdit(real);
+  }, [data]);
+
+  // Guardar los saldos editados (inicial + real) y recalcular los finales.
+  const guardarSaldosControl = async () => {
+    if (!data || !selectedMonth) return;
+    const t = (data as any)._tango;
+    if (!t) return;
+    setSavingSaldos(true);
+    try {
+      const saldosCanal = (t.saldosCanal || []).map((s: any) => {
+        const inicial = parseMoney(saldoIniEdit[s.canal] ?? s.inicial);
+        return { ...s, inicial, final: inicial + (s.movimiento || 0) };
+      });
+      const saldosReales: Record<string, number> = {};
+      Object.entries(saldoRealEdit).forEach(([k, v]) => { if (String(v).trim() !== '') saldosReales[k] = parseMoney(v); });
+      const firstDay = data.dias[0] || 1;
+      const secciones = data.secciones.map(s => {
+        if (!/saldo inicial/i.test(s.titulo)) return s;
+        const rubros = s.rubros.map(r => {
+          const sc = saldosCanal.find((x: any) => x.canal === r.nombre);
+          return sc ? { ...r, total: sc.inicial, dias: { ...r.dias, [firstDay]: sc.inicial } } : r;
+        });
+        return { ...s, rubros, total: rubros.reduce((a, r) => a + r.total, 0) };
+      });
+      const nuevoData: any = { ...data, secciones, _tango: { ...t, saldosCanal, saldosReales } };
+      const { error } = await supabase.from('monthly_cashflow').upsert({
+        id: selectedMonth, month: selectedMonth, data: nuevoData, imported_at: new Date().toISOString(),
+      }, { onConflict: 'month' });
+      if (error) throw error;
+      setData(nuevoData);
+      alert('Saldos guardados.');
+    } catch (err: any) {
+      alert('Error al guardar: ' + (err.message || err));
+    }
+    setSavingSaldos(false);
+  };
 
   const loadAllData = async () => {
     try {
@@ -816,6 +866,13 @@ export default function MonthlyCashFlowView({ isReadOnly }: { isReadOnly?: boole
                 activeTab === 'analisis' ? "bg-brand-500 text-white" : "text-text-dim hover:text-text-main")}>
               <TrendingUp size={13} /> Análisis
             </button>
+            {(data as any)?._tango && (
+              <button onClick={() => setActiveTab('control')}
+                className={cn("flex items-center gap-1.5 px-4 py-2 rounded text-[10px] font-black uppercase tracking-widest transition-all",
+                  activeTab === 'control' ? "bg-brand-500 text-white" : "text-text-dim hover:text-text-main")}>
+                <Target size={13} /> Control TANGO
+              </button>
+            )}
           </div>
 
           {activeTab === 'resumen' && (<>
@@ -957,6 +1014,150 @@ export default function MonthlyCashFlowView({ isReadOnly }: { isReadOnly?: boole
           {activeTab === 'analisis' && (
             <AnalysisTab allData={allData} currentMonth={data} monthLabel={monthLabel} monthShort={monthShort} />
           )}
+
+          {activeTab === 'control' && (data as any)?._tango && (() => {
+            const t = (data as any)._tango;
+            const saldos = (t.saldosCanal || []) as any[];
+            const informativos = (t.informativos || []) as any[];
+            const sinMapear = (t.sinMapear || []) as any[];
+            // Totales calculados con los saldos iniciales editados en vivo
+            let totFinal = 0, totReal = 0, hayReal = false;
+            const filas = saldos.map(s => {
+              const inicial = parseMoney(saldoIniEdit[s.canal] ?? s.inicial);
+              const final = inicial + (s.movimiento || 0);
+              const realStr = saldoRealEdit[s.canal] ?? '';
+              const tieneReal = String(realStr).trim() !== '';
+              const real = tieneReal ? parseMoney(realStr) : null;
+              const dif = real == null ? null : real - final;
+              totFinal += final;
+              if (real != null) { totReal += real; hayReal = true; }
+              return { canal: s.canal, inicial, mov: s.movimiento || 0, final, real, dif };
+            });
+            return (
+              <div className="space-y-5">
+                {/* Control de saldos por canal */}
+                <div className="bg-bg-sidebar border border-border-dim rounded-xl overflow-hidden">
+                  <div className="px-4 py-3 border-b border-border-dim flex items-center justify-between flex-wrap gap-2">
+                    <div className="flex items-center gap-2">
+                      <Target size={15} className="text-brand-500" />
+                      <h3 className="text-[12px] font-black uppercase tracking-widest text-text-main">Control de Saldos por Canal</h3>
+                    </div>
+                    <button onClick={guardarSaldosControl} disabled={savingSaldos || isReadOnly}
+                      className={cn("flex items-center gap-1.5 bg-brand-500 text-white px-3 py-1.5 rounded text-[10px] font-black uppercase tracking-widest hover:bg-brand-600 transition-all", (savingSaldos || isReadOnly) && "opacity-50 pointer-events-none")}>
+                      {savingSaldos ? <Loader2 size={13} className="animate-spin" /> : null} Guardar
+                    </button>
+                  </div>
+                  <p className="px-4 pt-3 text-[10px] text-text-dim font-bold leading-relaxed">
+                    Contaduría carga el <b>saldo inicial</b> (se encadena del mes anterior) y el <b>saldo real</b> de cada canal según TANGO.
+                    La <b>diferencia</b> debe dar $0: si no, falta clasificar algún movimiento.
+                  </p>
+                  <div className="overflow-x-auto p-4">
+                    <table className="w-full text-[11px]">
+                      <thead>
+                        <tr className="text-text-dim uppercase tracking-wider text-[9px] font-black border-b border-border-dim">
+                          <th className="text-left py-2 pr-3">Canal</th>
+                          <th className="text-right py-2 px-2">Saldo Inicial</th>
+                          <th className="text-right py-2 px-2">Movimiento</th>
+                          <th className="text-right py-2 px-2">Final Calculado</th>
+                          <th className="text-right py-2 px-2">Saldo Real (TANGO)</th>
+                          <th className="text-right py-2 pl-2">Diferencia</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filas.map(f => (
+                          <tr key={f.canal} className="border-b border-border-dim/40">
+                            <td className="py-2 pr-3 font-bold text-text-main">{f.canal}</td>
+                            <td className="py-1.5 px-2 text-right">
+                              <input type="text" inputMode="decimal" disabled={isReadOnly}
+                                value={saldoIniEdit[f.canal] ?? ''}
+                                onChange={e => setSaldoIniEdit(p => ({ ...p, [f.canal]: e.target.value }))}
+                                className="w-28 bg-bg-card border border-border-dim rounded px-2 py-1 text-right text-text-main focus:border-brand-500 outline-none" />
+                            </td>
+                            <td className={cn("py-2 px-2 text-right font-mono", f.mov >= 0 ? "text-emerald-500" : "text-red-500")}>{fmt(f.mov)}</td>
+                            <td className="py-2 px-2 text-right font-mono font-bold text-text-main">{fmt(f.final)}</td>
+                            <td className="py-1.5 px-2 text-right">
+                              <input type="text" inputMode="decimal" disabled={isReadOnly} placeholder="—"
+                                value={saldoRealEdit[f.canal] ?? ''}
+                                onChange={e => setSaldoRealEdit(p => ({ ...p, [f.canal]: e.target.value }))}
+                                className="w-28 bg-bg-card border border-border-dim rounded px-2 py-1 text-right text-text-main focus:border-brand-500 outline-none" />
+                            </td>
+                            <td className={cn("py-2 pl-2 text-right font-mono font-black",
+                              f.dif == null ? "text-text-dim" : Math.abs(f.dif) < 1 ? "text-emerald-500" : "text-red-500")}>
+                              {f.dif == null ? '—' : fmt(f.dif)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                      <tfoot>
+                        <tr className="border-t-2 border-border-dim font-black text-text-main">
+                          <td className="py-2 pr-3 uppercase text-[9px] tracking-wider">Total</td>
+                          <td></td><td></td>
+                          <td className="py-2 px-2 text-right font-mono">{fmt(totFinal)}</td>
+                          <td className="py-2 px-2 text-right font-mono">{hayReal ? fmt(totReal) : '—'}</td>
+                          <td className={cn("py-2 pl-2 text-right font-mono",
+                            !hayReal ? "text-text-dim" : Math.abs(totReal - totFinal) < 1 ? "text-emerald-500" : "text-red-500")}>
+                            {hayReal ? fmt(totReal - totFinal) : '—'}
+                          </td>
+                        </tr>
+                      </tfoot>
+                    </table>
+                  </div>
+                </div>
+
+                {/* Informativos: tarjeta y cheques diferidos (previsión) */}
+                {informativos.length > 0 && (
+                  <div className="bg-bg-sidebar border border-border-dim rounded-xl overflow-hidden">
+                    <div className="px-4 py-3 border-b border-border-dim flex items-center gap-2">
+                      <Calendar size={15} className="text-purple-500" />
+                      <h3 className="text-[12px] font-black uppercase tracking-widest text-text-main">Tarjeta y Cheques Diferidos — variación del mes</h3>
+                    </div>
+                    <p className="px-4 pt-3 text-[10px] text-text-dim font-bold leading-relaxed">
+                      Neto del mes de cada medio informativo (lo emitido/consumido menos lo ya pagado). No resta en el
+                      flujo al originarse: el egreso entra cuando impacta en un canal. El <b>saldo total a pagar</b>
+                      necesita además el saldo inicial del medio (igual que los canales) — queda para la próxima fase.
+                    </p>
+                    <div className="p-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {informativos.map((i: any) => {
+                        const subioDeuda = i.pendiente > 0; // más emitido/consumido que pagado
+                        return (
+                          <div key={i.medio} className="bg-bg-card border border-border-dim rounded-lg p-3">
+                            <p className="text-[10px] font-black uppercase tracking-wider text-text-dim">{i.medio}</p>
+                            <p className={cn("text-[18px] font-black mt-1", subioDeuda ? "text-red-500" : "text-emerald-500")}>{fmt(i.pendiente)}</p>
+                            <p className="text-[9px] font-bold text-text-dim uppercase tracking-wider mt-0.5">
+                              {subioDeuda ? 'saldo pendiente subió' : 'se pagó más de lo emitido'}
+                            </p>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Avisos: sin clasificar / sin mapear */}
+                {(t.sinClasificar > 0 || sinMapear.length > 0) && (
+                  <div className="bg-amber-500/10 border border-amber-500/40 rounded-xl p-4 space-y-2">
+                    <div className="flex items-center gap-2">
+                      <AlertTriangle size={15} className="text-amber-500" />
+                      <h3 className="text-[12px] font-black uppercase tracking-widest text-amber-600">A Revisar</h3>
+                    </div>
+                    {t.sinClasificar > 0 && (
+                      <p className="text-[11px] text-text-main font-bold">
+                        Movimientos sin clasificar: <b>{fmt(t.sinClasificar)}</b> (canal sin contrapartida clara).
+                      </p>
+                    )}
+                    {sinMapear.length > 0 && (
+                      <div className="text-[11px] text-text-main font-bold">
+                        Cuentas sin mapear ({sinMapear.length}):
+                        <ul className="mt-1 ml-4 list-disc text-[10px] font-normal text-text-dim">
+                          {sinMapear.slice(0, 10).map((c: any) => <li key={c.cod}>{c.cod} — {c.desc}</li>)}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
         </>
       )}
