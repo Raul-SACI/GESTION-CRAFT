@@ -280,6 +280,7 @@ export default function MonthlyCashFlowView({ isReadOnly }: { isReadOnly?: boole
   const [activeTab, setActiveTab] = useState<'resumen' | 'analisis' | 'control'>('resumen');
   const [saldoIniEdit, setSaldoIniEdit] = useState<Record<string, string>>({});
   const [saldoRealEdit, setSaldoRealEdit] = useState<Record<string, string>>({});
+  const [saldoInfoIniEdit, setSaldoInfoIniEdit] = useState<Record<string, string>>({});
   const [savingSaldos, setSavingSaldos] = useState(false);
   const [allData, setAllData] = useState<MonthData[]>([]); // todos los meses, para comparar
   // Mes/año a usar al importar (selector previo)
@@ -294,13 +295,16 @@ export default function MonthlyCashFlowView({ isReadOnly }: { isReadOnly?: boole
   // Sincronizar los inputs del control de saldos cuando cambia el mes cargado.
   useEffect(() => {
     const t = (data as any)?._tango;
-    if (!t) { setSaldoIniEdit({}); setSaldoRealEdit({}); if (activeTab === 'control') setActiveTab('resumen'); return; }
+    if (!t) { setSaldoIniEdit({}); setSaldoRealEdit({}); setSaldoInfoIniEdit({}); if (activeTab === 'control') setActiveTab('resumen'); return; }
     const ini: Record<string, string> = {};
     (t.saldosCanal || []).forEach((s: any) => { ini[s.canal] = String(s.inicial ?? 0); });
     const real: Record<string, string> = {};
     Object.entries(t.saldosReales || {}).forEach(([k, v]) => { real[k] = String(v); });
+    const infoIni: Record<string, string> = {};
+    (t.informativos || []).forEach((i: any) => { infoIni[i.medio] = String(i.inicial ?? 0); });
     setSaldoIniEdit(ini);
     setSaldoRealEdit(real);
+    setSaldoInfoIniEdit(infoIni);
   }, [data]);
 
   // Guardar los saldos editados (inicial + real) y recalcular los finales.
@@ -316,6 +320,10 @@ export default function MonthlyCashFlowView({ isReadOnly }: { isReadOnly?: boole
       });
       const saldosReales: Record<string, number> = {};
       Object.entries(saldoRealEdit).forEach(([k, v]) => { if (String(v).trim() !== '') saldosReales[k] = parseMoney(v); });
+      const informativos = (t.informativos || []).map((i: any) => {
+        const inicial = parseMoney(saldoInfoIniEdit[i.medio] ?? i.inicial);
+        return { ...i, inicial, final: inicial + (i.movimiento || 0) };
+      });
       const firstDay = data.dias[0] || 1;
       const secciones = data.secciones.map(s => {
         if (!/saldo inicial/i.test(s.titulo)) return s;
@@ -325,7 +333,7 @@ export default function MonthlyCashFlowView({ isReadOnly }: { isReadOnly?: boole
         });
         return { ...s, rubros, total: rubros.reduce((a, r) => a + r.total, 0) };
       });
-      const nuevoData: any = { ...data, secciones, _tango: { ...t, saldosCanal, saldosReales } };
+      const nuevoData: any = { ...data, secciones, _tango: { ...t, saldosCanal, saldosReales, informativos } };
       const { error } = await supabase.from('monthly_cashflow').upsert({
         id: selectedMonth, month: selectedMonth, data: nuevoData, imported_at: new Date().toISOString(),
       }, { onConflict: 'month' });
@@ -573,15 +581,22 @@ export default function MonthlyCashFlowView({ isReadOnly }: { isReadOnly?: boole
       }
       const month = mesInput.trim();
 
-      // Encadenar saldo inicial por canal desde el saldo final del mes anterior
+      // Encadenar saldos iniciales (canal e informativos) desde el saldo final del mes anterior
       const [yy, mm] = month.split('-').map(Number);
       const pm = mm === 1 ? `${yy - 1}-12` : `${yy}-${String(mm - 1).padStart(2, '0')}`;
       const saldosIni: Record<string, number> = {};
+      const saldosInfoIni: Record<string, number> = {};
       const { data: prow } = await supabase.from('monthly_cashflow').select('data').eq('month', pm).maybeSingle();
       const prevTango = (prow?.data as any)?._tango;
       if (prevTango?.saldosCanal) prevTango.saldosCanal.forEach((s: any) => { saldosIni[s.canal] = s.final; });
+      if (prevTango?.informativos) prevTango.informativos.forEach((i: any) => { if (typeof i.final === 'number') saldosInfoIni[i.medio] = i.final; });
 
-      const res = construirFlujoTango(rows, saldosIni, month);
+      // Cargar los overrides de mapeo que Contaduría haya guardado
+      let overrides: any = {};
+      const { data: mrow } = await supabase.from('tes_config').select('value').eq('key', 'tango_mapeo').maybeSingle();
+      if ((mrow?.value as any)?.overrides) overrides = (mrow!.value as any).overrides;
+
+      const res = construirFlujoTango(rows, saldosIni, month, { saldosInfoIniciales: saldosInfoIni, overrides });
       const yaExiste = months.includes(month);
       const msg =
         `Diario TANGO → ${monthLabel(month)}\n\n` +
@@ -591,6 +606,7 @@ export default function MonthlyCashFlowView({ isReadOnly }: { isReadOnly?: boole
         `Neto: ${fmt(res.monthData.resumenTotales['neto'])}\n` +
         (res.sinClasificar > 0 ? `Sin clasificar: ${fmt(res.sinClasificar)}\n` : '') +
         (res.sinMapear.length ? `⚠️ Cuentas sin mapear: ${res.sinMapear.length}\n` : '') +
+        (Object.keys(overrides).length ? `Reclasificaciones aplicadas: ${Object.keys(overrides).length}\n` : '') +
         `\nSALDO FINAL calculado (controlar contra TANGO):\n` +
         res.saldosCanal.map((s: any) => `  ${s.canal}: ${fmt(s.final)}`).join('\n') +
         `\n\n` +
@@ -609,6 +625,7 @@ export default function MonthlyCashFlowView({ isReadOnly }: { isReadOnly?: boole
           informativos: res.informativos,
           sinClasificar: res.sinClasificar,
           sinMapear: res.sinMapear,
+          cuentas: res.cuentas,
         },
       };
       const { error } = await supabase.from('monthly_cashflow').upsert({
@@ -1109,23 +1126,35 @@ export default function MonthlyCashFlowView({ isReadOnly }: { isReadOnly?: boole
                   <div className="bg-bg-sidebar border border-border-dim rounded-xl overflow-hidden">
                     <div className="px-4 py-3 border-b border-border-dim flex items-center gap-2">
                       <Calendar size={15} className="text-purple-500" />
-                      <h3 className="text-[12px] font-black uppercase tracking-widest text-text-main">Tarjeta y Cheques Diferidos — variación del mes</h3>
+                      <h3 className="text-[12px] font-black uppercase tracking-widest text-text-main">Previsión: Tarjeta y Cheques Diferidos</h3>
                     </div>
                     <p className="px-4 pt-3 text-[10px] text-text-dim font-bold leading-relaxed">
-                      Neto del mes de cada medio informativo (lo emitido/consumido menos lo ya pagado). No resta en el
-                      flujo al originarse: el egreso entra cuando impacta en un canal. El <b>saldo total a pagar</b>
-                      necesita además el saldo inicial del medio (igual que los canales) — queda para la próxima fase.
+                      <b>Saldo inicial</b> (encadenado del mes anterior) + <b>variación del mes</b> (lo emitido/consumido
+                      menos lo pagado) = <b>total a pagar</b> previsto. No resta en el flujo al originarse: el egreso
+                      entra cuando impacta en un canal.
                     </p>
                     <div className="p-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
                       {informativos.map((i: any) => {
-                        const subioDeuda = i.pendiente > 0; // más emitido/consumido que pagado
+                        const inicial = parseMoney(saldoInfoIniEdit[i.medio] ?? i.inicial);
+                        const total = inicial + (i.movimiento || 0);
                         return (
-                          <div key={i.medio} className="bg-bg-card border border-border-dim rounded-lg p-3">
+                          <div key={i.medio} className="bg-bg-card border border-border-dim rounded-lg p-3 space-y-2">
                             <p className="text-[10px] font-black uppercase tracking-wider text-text-dim">{i.medio}</p>
-                            <p className={cn("text-[18px] font-black mt-1", subioDeuda ? "text-red-500" : "text-emerald-500")}>{fmt(i.pendiente)}</p>
-                            <p className="text-[9px] font-bold text-text-dim uppercase tracking-wider mt-0.5">
-                              {subioDeuda ? 'saldo pendiente subió' : 'se pagó más de lo emitido'}
-                            </p>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[9px] font-bold uppercase tracking-wider text-text-dim">Saldo inicial</span>
+                              <input type="text" inputMode="decimal" disabled={isReadOnly}
+                                value={saldoInfoIniEdit[i.medio] ?? ''}
+                                onChange={e => setSaldoInfoIniEdit(p => ({ ...p, [i.medio]: e.target.value }))}
+                                className="w-28 bg-bg-sidebar border border-border-dim rounded px-2 py-1 text-right text-[11px] text-text-main focus:border-brand-500 outline-none" />
+                            </div>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[9px] font-bold uppercase tracking-wider text-text-dim">Variación mes</span>
+                              <span className={cn("text-[11px] font-mono font-bold", (i.movimiento || 0) > 0 ? "text-red-500" : "text-emerald-500")}>{fmt(i.movimiento || 0)}</span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2 pt-1 border-t border-border-dim/40">
+                              <span className="text-[9px] font-black uppercase tracking-wider text-text-main">Total a pagar</span>
+                              <span className={cn("text-[15px] font-black", total > 0 ? "text-red-500" : "text-emerald-500")}>{fmt(total)}</span>
+                            </div>
                           </div>
                         );
                       })}
