@@ -1,6 +1,9 @@
 // Edge Function: checklist-overdue-sweep
-// Barre los check-list del día y, pasados N minutos de la hora tope sin completarse,
-// dispara el aviso de "vencido" al líder — SIN depender de que nadie abra la app.
+// Barre los check-list del día y dispara DOS avisos al líder, SIN depender de que
+// nadie abra la app:
+//   1) "vencido": pasados N minutos de la hora tope sin completarse.
+//   2) "completado": cuando el check-list queda sin pendientes (confiable, a prueba
+//      de que se complete desde monitoreo o se cierre el navegador).
 // Pensada para correr por cron (pg_cron) cada pocos minutos. Es idempotente:
 // reusa notify-checklist, que deduplica (un solo mail por sucursal/rol/turno/tipo/fecha).
 //
@@ -162,7 +165,58 @@ Deno.serve(async (req) => {
       }
     }
 
-    return json({ ok: true, fecha: ymd, weekday, minutesOfDay, grace: graceMin, enviados, detalle });
+    // ── Segundo pase: avisos de COMPLETADO (server-side, confiable) ──
+    // Inverso del "vencido": cuando un check-list que avisa queda SIN pendientes,
+    // manda el aviso de completado — sin depender del navegador del operativo ni de
+    // que se tilde parado en la sucursal. No depende de la hora tope (puede completarse
+    // antes o después). notify-checklist deduplica, así que no se pisa con el que manda
+    // la app ni se repite entre corridas del cron.
+    let completados = 0;
+    // Agrupar las tareas de hoy por (categoría, turno), solo de los tipos que avisan.
+    const gruposCT = new Map<string, any[]>();
+    for (const t of tareasHoy as any[]) {
+      const catKey = norm(t.categoria || "General");
+      if (!catNotify.get(catKey)) continue; // solo tipos con aviso activado
+      const key = `${catKey}|${t.turno || ""}`;
+      if (!gruposCT.has(key)) gruposCT.set(key, []);
+      gruposCT.get(key)!.push(t);
+    }
+    for (const [, tasks] of gruposCT) {
+      const catOrig = tasks[0].categoria || "General";
+      const turno = String(tasks[0].turno || "");
+      const roles = Array.from(new Set(tasks.map((t) => t.role)));
+      for (const role of roles) {
+        const tareasRol = tasks.filter((t) => t.role === role);
+        const roleSlug = slug(role);
+        const matching = branches.filter((b: any) =>
+          (b.name && roleSlug.includes(slug(b.name))) || (b.id && roleSlug.includes(slug(b.id))));
+        const candidatas = matching.length > 0 ? matching : branches;
+        for (const b of candidatas) {
+          if (excluidos.has(`${role}|${b.id}`)) continue; // el rol no opera en esta sucursal
+          const aplican = tareasRol.filter((t) => !t.branch_id || t.branch_id === "all" || t.branch_id === b.id);
+          if (aplican.length === 0) continue;
+          const pendientes = aplican.filter((t) =>
+            !doneSet.has(`${t.id}|${b.id}`) && !doneSet.has(`${t.id}|all`) &&
+            !doneLogico.has(`${grupo(t.role)}|${b.id}|${norm(t.categoria || "General")}|${t.turno || ""}|${norm(t.task)}`));
+          if (pendientes.length > 0) continue; // todavía hay pendientes → no está completo
+          const res = await enviar({
+            kind: "completed",
+            role,
+            role_label: role,
+            turno,
+            categoria: catOrig,
+            fecha: ymd,
+            branch_id: b.id,
+            branch_name: b.name || b.id,
+            tasks: aplican.map((t) => t.task),
+          });
+          if (res?.sent) completados++;
+          detalle.push({ branch: b.name || b.id, role, categoria: catOrig, turno, kind: "completed", res });
+        }
+      }
+    }
+
+    return json({ ok: true, fecha: ymd, weekday, minutesOfDay, grace: graceMin, enviados, completados, detalle });
   } catch (e) {
     return json({ error: String((e as Error)?.message ?? e) }, 500);
   }
