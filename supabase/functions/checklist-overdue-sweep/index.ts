@@ -81,10 +81,14 @@ Deno.serve(async (req) => {
       .select("id, role, branch_id, task, turno, categoria, weekday").eq("weekday", weekday).limit(20000);
     if (!tareasHoy || tareasHoy.length === 0) return json({ ok: true, enviados: 0, motivo: "sin_tareas_hoy" });
 
-    // Marcas de hoy (para saber qué está hecho y en qué sucursal).
+    // Marcas de hoy (para saber qué está hecho, en qué sucursal, y con qué comentario).
     const { data: marcasHoy } = await sb.from("checklist_marks")
-      .select("task_id, branch_id, done").eq("date", ymd).limit(50000);
+      .select("task_id, branch_id, done, comentario").eq("date", ymd).limit(50000);
     const doneSet = new Set((marcasHoy ?? []).filter((m: any) => m.done).map((m: any) => `${m.task_id}|${m.branch_id}`));
+    // Comentario/aclaración cargado por el operativo, por tarea+sucursal.
+    const comentarioDe = new Map<string, string>();
+    (marcasHoy ?? []).forEach((m: any) => { if (m.comentario) comentarioDe.set(`${m.task_id}|${m.branch_id}`, String(m.comentario)); });
+    const notaDe = (taskId: string, branchId: string) => comentarioDe.get(`${taskId}|${branchId}`) || comentarioDe.get(`${taskId}|all`) || "";
     // "Hecho" lógico compartido entre roles del mismo grupo (misma sucursal/tipo/turno/pregunta).
     const tareaById = new Map((tareasHoy as any[]).map((t) => [t.id, t]));
     const doneLogico = new Set<string>();
@@ -157,7 +161,7 @@ Deno.serve(async (req) => {
             branch_id: b.id,
             branch_name: b.name || b.id,
             deadline: tope,
-            tasks: pendientes.map((t) => t.task),
+            tasks: pendientes.map((t) => ({ task: t.task, nota: notaDe(t.id, b.id) })),
           });
           if (res?.sent) enviados++;
           detalle.push({ branch: b.name || b.id, role, categoria: dl.categoria, turno: dlTurno, res });
@@ -199,6 +203,11 @@ Deno.serve(async (req) => {
             !doneSet.has(`${t.id}|${b.id}`) && !doneSet.has(`${t.id}|all`) &&
             !doneLogico.has(`${grupo(t.role)}|${b.id}|${norm(t.categoria || "General")}|${t.turno || ""}|${norm(t.task)}`));
           if (pendientes.length > 0) continue; // todavía hay pendientes → no está completo
+          // Check-list compartido entre roles (mismo grupo): avisar SOLO por el rol que
+          // REALMENTE lo completó (tiene marcas propias), no por los que lo dan por hecho
+          // vía el grupo. Así llega un único mail (el de quien lo llenó).
+          const participo = aplican.some((t) => doneSet.has(`${t.id}|${b.id}`) || doneSet.has(`${t.id}|all`));
+          if (!participo) continue;
           const res = await enviar({
             kind: "completed",
             role,
@@ -208,7 +217,7 @@ Deno.serve(async (req) => {
             fecha: ymd,
             branch_id: b.id,
             branch_name: b.name || b.id,
-            tasks: aplican.map((t) => t.task),
+            tasks: aplican.map((t) => ({ task: t.task, nota: notaDe(t.id, b.id) })),
           });
           if (res?.sent) completados++;
           detalle.push({ branch: b.name || b.id, role, categoria: catOrig, turno, kind: "completed", res });

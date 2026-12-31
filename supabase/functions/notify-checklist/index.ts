@@ -43,7 +43,9 @@ Deno.serve(async (req) => {
     const by = String(body.by ?? "");
     const completedAt = String(body.completed_at ?? "");
     const deadline = String(body.deadline ?? "");
-    const tasks: string[] = Array.isArray(body.tasks) ? body.tasks : [];
+    // tasks puede venir como strings o como { task, nota } (nota = comentario del operativo).
+    const items: { task: string; nota: string }[] = (Array.isArray(body.tasks) ? body.tasks : [])
+      .map((t: any) => typeof t === "string" ? { task: t, nota: "" } : { task: String(t?.task ?? ""), nota: String(t?.nota ?? "") });
     if (!role || !fecha || !branchId) return json({ error: "faltan_datos" }, 400);
 
     const sb = createClient(SB_URL, SB_SERVICE);
@@ -81,7 +83,7 @@ Deno.serve(async (req) => {
       subject = catTxt
         ? `⚠️ ${branchName} · ${roleLabel} NO completó a tiempo el ${catTxt}${turnoTxt ? ` (${turnoTxt})` : ""}`
         : `⚠️ ${branchName} · ${roleLabel} NO completó a tiempo el ${quemsg}`;
-      const lista = tasks.length ? `<p style="margin:14px 0 4px;color:#555;font-size:13px">Tareas pendientes al vencer:</p><ul style="margin:0;padding-left:18px;color:#333;font-size:13px">${tasks.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>` : "";
+      const lista = items.length ? `<p style="margin:14px 0 4px;color:#555;font-size:13px">Tareas pendientes al vencer:</p><ul style="margin:0;padding-left:18px;color:#333;font-size:13px">${items.map((it) => `<li>${esc(it.task)}${it.nota ? ` — <i style="color:#666">${esc(it.nota)}</i>` : ""}</li>`).join("")}</ul>` : "";
       html = `<div style="font-family:Arial,Helvetica,sans-serif;max-width:560px;margin:0 auto">
         <div style="background:#b91c1c;color:#fff;padding:16px 20px;border-radius:10px 10px 0 0">
           <div style="font-size:12px;letter-spacing:2px;text-transform:uppercase;opacity:.85">CRAFT · Check-List</div>
@@ -106,7 +108,7 @@ Deno.serve(async (req) => {
       subject = catTxt
         ? `✅ ${branchName} · ${roleLabel} completó el ${catTxt}${turnoTxt ? ` (${turnoTxt})` : ""}`
         : `✅ ${branchName} · ${roleLabel} completó el ${quemsg}`;
-      const lista = tasks.length ? `<p style="margin:14px 0 4px;color:#555;font-size:13px">Tareas completadas:</p><ul style="margin:0;padding-left:18px;color:#333;font-size:13px">${tasks.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>` : "";
+      const lista = items.length ? `<p style="margin:14px 0 4px;color:#555;font-size:13px">Tareas completadas:</p><ul style="margin:0;padding-left:18px;color:#333;font-size:13px">${items.map((it) => `<li>${esc(it.task)}${it.nota ? ` — <i style="color:#666">${esc(it.nota)}</i>` : ""}</li>`).join("")}</ul>` : "";
       html = `<div style="font-family:Arial,Helvetica,sans-serif;max-width:560px;margin:0 auto">
         <div style="background:#e11d48;color:#fff;padding:16px 20px;border-radius:10px 10px 0 0">
           <div style="font-size:12px;letter-spacing:2px;text-transform:uppercase;opacity:.85">CRAFT · Check-List</div>
