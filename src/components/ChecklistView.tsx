@@ -841,7 +841,7 @@ export default function ChecklistView({
       branch_name: branches.find(b => b.id === selectedBranchId)?.name || selectedBranchId,
       by: currentUserName || '',
       completed_at: hora,
-      tasks: tasks.map(t => t.task),
+      tasks: tasks.map(t => ({ task: t.task, nota: marcas[t.id]?.comentario || '' })),
     });
   };
 
@@ -856,7 +856,7 @@ export default function ChecklistView({
       branch_id: branchId,
       branch_name: branches.find(b => b.id === branchId)?.name || branchId,
       deadline: horaTope(categoria, turno) || '',
-      tasks: pendientes.map(t => t.task),
+      tasks: pendientes.map(t => ({ task: t.task, nota: marcas[t.id]?.comentario || '' })),
     });
   };
 
