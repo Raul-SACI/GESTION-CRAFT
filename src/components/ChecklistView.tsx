@@ -98,6 +98,8 @@ export default function ChecklistView({
   const [activeTab, setActiveTab] = useState<'mias' | 'armar' | 'biblioteca' | 'semana' | 'creados'>(scope === 'lideres' ? 'semana' : 'mias');
   const [creadosAbierto, setCreadosAbierto] = useState<Set<string>>(new Set());
   const toggleCreado = (k: string) => setCreadosAbierto(prev => { const n = new Set(prev); n.has(k) ? n.delete(k) : n.add(k); return n; });
+  // Clave (`${tipo}|${role}`) del check-list cuyo rol se está editando (muestra el selector).
+  const [editandoRolGrupo, setEditandoRolGrupo] = useState<string | null>(null);
   const [monitorRol, setMonitorRol] = useState<string>('');
   const [monitorBranch, setMonitorBranch] = useState<string>('');
   const [tareas, setTareas] = useState<Tarea[]>([]);
@@ -632,6 +634,20 @@ export default function ChecklistView({
     if (!window.confirm(`¿Eliminar TODO el check-list de "${tipo}" para ${nombreRol(role)}?\nSe borran todas las preguntas de ese tipo para ese rol.`)) return;
     const { error } = await supabase.from('checklist_tasks').delete().eq('role', role).eq('categoria', tipo);
     if (error) { alert('Error al eliminar: ' + error.message); return; }
+    await cargarTareas();
+  };
+
+  // Cambia el ROL de un check-list ya creado: reasigna TODAS sus filas (días/turnos/
+  // sucursales) del rol actual al rol destino. Las marcas ya hechas se conservan (van por
+  // task_id). Si el rol destino ya tiene ese mismo tipo, las preguntas se fusionan.
+  const cambiarRolGrupo = async (tipo: string, role: string, destinoId: string) => {
+    if (!destinoId || destinoId === role) { setEditandoRolGrupo(null); return; }
+    if (!window.confirm(`¿Mover todas las preguntas de "${tipo}" de ${nombreRol(role)} a ${nombreRol(destinoId)}?`)) {
+      setEditandoRolGrupo(null); return;
+    }
+    const { error } = await supabase.from('checklist_tasks').update({ role: destinoId }).eq('role', role).eq('categoria', tipo);
+    setEditandoRolGrupo(null);
+    if (error) { alert('Error al cambiar el rol: ' + error.message); return; }
     await cargarTareas();
   };
 
@@ -1361,12 +1377,32 @@ export default function ChecklistView({
                           <span className="text-[11px] font-black uppercase text-text-main">{nombreRol(role)}</span>
                           <span className="text-[8px] font-black uppercase text-text-dim">({preguntas.length})</span>
                         </button>
-                        {!isReadOnly && (
+                        {!isReadOnly && (editandoRolGrupo === k ? (
+                          <select autoFocus defaultValue=""
+                            onChange={e => cambiarRolGrupo(tipo, role, e.target.value)}
+                            className="bg-bg-card border border-brand-500 rounded px-2 py-1 text-[10px] font-bold text-text-main outline-none shrink-0 max-w-[10rem]">
+                            <option value="">Mover a…</option>
+                            {rolesDisponibles.filter(r => r.id !== role).map(r => (
+                              <option key={r.id} value={r.id}>{r.name}</option>
+                            ))}
+                          </select>
+                        ) : (
+                          <button type="button" onClick={() => setEditandoRolGrupo(k)}
+                            className="text-text-dim hover:text-brand-500 shrink-0" title="Cambiar el rol de este check-list">
+                            <Pencil size={13} />
+                          </button>
+                        ))}
+                        {!isReadOnly && (editandoRolGrupo === k ? (
+                          <button type="button" onClick={() => setEditandoRolGrupo(null)}
+                            className="text-text-dim hover:text-red-500 shrink-0" title="Cancelar">
+                            <X size={14} />
+                          </button>
+                        ) : (
                           <button type="button" onClick={() => borrarGrupo(tipo, role)}
                             className="text-text-dim hover:text-red-500 shrink-0" title="Eliminar este check-list para este rol">
                             <Trash2 size={13} />
                           </button>
-                        )}
+                        ))}
                       </div>
                       {abierto && (
                         <div className="px-3 pb-3 pt-0 space-y-1">
